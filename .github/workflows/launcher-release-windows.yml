@@ -1,0 +1,241 @@
+name: Launcher release (Windows only)
+
+# Fork-only workflow. Builds and publishes only the Windows launcher from master.
+# This file is the fork's only divergence from upstream reiserFSs/InfiniteLoop.
+# Adapted from upstream .github/workflows/launcher-release.yml with all macOS jobs removed.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Launcher version, 1.0.N (also the release tag)"
+        required: true
+        type: string
+      windows_license:
+        description: "Add LICENSE to the Windows zip (8 files)"
+        required: true
+        type: boolean
+        default: false
+      notes:
+        description: 'Release notes (one line; write \n for a line break)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: launcher-release-windows
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      master_sha: ${{ steps.check.outputs.master_sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: master
+      - name: Check version and tag
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must look like 1.0.N"; exit 1; }
+          cargo_toml="$(sed -n 's/^version = "\(.*\)"/\1/p' AscNet.Launcher/Cargo.toml | head -n 1)"
+          cargo_lock="$(grep -A1 '^name = "ascnet-launcher"$' AscNet.Launcher/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')"
+          docs="$(sed -n 's/.*launcher \([0-9][0-9.]*\), patch.*/\1/p' Docs/development.md | head -n 1)"
+          echo "input=$VERSION Cargo.toml=$cargo_toml Cargo.lock=$cargo_lock Docs/development.md=$docs"
+          [ "$cargo_toml" = "$VERSION" ] && [ "$cargo_lock" = "$VERSION" ] && [ "$docs" = "$VERSION" ] \
+            || { echo "version mismatch on master"; exit 1; }
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $VERSION already exists"; exit 1
+          fi
+          echo "master_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  test-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: AscNet.Launcher
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: master
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install nasm
+        shell: pwsh
+        run: |
+          choco install nasm --no-progress -y
+          "C:\Program Files\NASM" | Out-File -Append -Encoding ascii $env:GITHUB_PATH
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: AscNet.Launcher
+      - run: cargo test --locked
+
+  media:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: master
+      - run: AscNet.Launcher/packaging/fetch-media.sh "$RUNNER_TEMP/media"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: media
+          path: ${{ runner.temp }}/media
+          if-no-files-found: error
+
+  build-windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: master
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Install nasm
+        shell: pwsh
+        run: |
+          choco install nasm --no-progress -y
+          "C:\Program Files\NASM" | Out-File -Append -Encoding ascii $env:GITHUB_PATH
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: AscNet.Launcher
+      - run: cargo build --locked --release --target x86_64-pc-windows-msvc --bin ascnet-launcher
+        working-directory: AscNet.Launcher
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-exe
+          path: AscNet.Launcher/target/x86_64-pc-windows-msvc/release/ascnet-launcher.exe
+          if-no-files-found: error
+
+  package:
+    needs: [version, media, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: master
+      - uses: actions/download-artifact@v7
+        with:
+          name: media
+          path: media
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-exe
+          path: exe
+      - name: Build and check the Windows zip
+        env:
+          WINDOWS_LICENSE: ${{ inputs.windows_license }}
+        run: |
+          set -euo pipefail
+          stage=stage; mkdir -p "$stage" dist
+          cp media/background.* "$stage/"
+          cp AscNet.Launcher/{launcher.json,setup-local.ps1,supported-client.json} "$stage/"
+          cp exe/ascnet-launcher.exe "$stage/AscNetLauncher.exe"
+          [ "$WINDOWS_LICENSE" != true ] || cp AscNet.Launcher/LICENSE "$stage/"
+          python3 - "$VERSION" "$stage" "$WINDOWS_LICENSE" <<'PY'
+          import pathlib, re, subprocess, sys, zipfile
+          version, stage, license_ = sys.argv[1], pathlib.Path(sys.argv[2]), sys.argv[3] == "true"
+          src = pathlib.Path("AscNet.Launcher/src/updater.rs").read_text()
+          files = re.findall(r'"([^"]+)"', re.search(r"const FILES: \[&str; \d+\] = \[(.*?)\];", src, re.S).group(1))
+          assert len(files) == 7, files
+          expected = files + (["LICENSE"] if license_ else [])
+          exe = (stage / "AscNetLauncher.exe").read_bytes()
+          assert exe[:2] == b"MZ", "not a PE file"
+          assert f"ASCNET_LAUNCHER_VERSION={version}\0".encode() in exe, "exe version marker mismatch"
+          assert (stage / "background.bmp").read_bytes()[:2] == b"BM"
+          assert (stage / "background.wav").read_bytes()[8:12] == b"WAVE"
+          assert b"ftyp" in (stage / "background.mp4").read_bytes()[:32]
+          out = pathlib.Path("dist/AscNetLauncher.zip")
+          subprocess.run(["zip", "-q", "-X", "-9", str(out.resolve())] + expected, cwd=stage, check=True)
+          with zipfile.ZipFile(out) as z:
+              assert sorted(z.namelist()) == sorted(expected) and len(z.namelist()) == len(expected), z.namelist()
+              assert all(i.file_size > 0 for i in z.infolist())
+          assert out.stat().st_size <= 128 * 1024 * 1024
+          print("windows zip:", expected)
+          PY
+      - name: Write the executable hash manifest
+        run: |
+          set -euo pipefail
+          win="$(unzip -p dist/AscNetLauncher.zip AscNetLauncher.exe | sha256sum | cut -d' ' -f1)"
+          printf '%s  AscNetLauncher.exe\n' "$win" > dist/AscNetLauncher.sha256
+          cat dist/AscNetLauncher.sha256
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-zips
+          path: |
+            dist/AscNetLauncher.zip
+            dist/AscNetLauncher.sha256
+          if-no-files-found: error
+
+  smoke:
+    needs: package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-zips
+          path: dist
+      - name: Windows --check-media and startup log
+        shell: bash
+        run: |
+          set -euo pipefail
+          7z x -y dist/AscNetLauncher.zip -osmoke >/dev/null
+          grep -qx "$(sha256sum smoke/AscNetLauncher.exe | cut -d' ' -f1)  AscNetLauncher.exe" dist/AscNetLauncher.sha256
+          cd smoke
+          ./AscNetLauncher.exe --check-media background.mp4
+          grep -q "Launcher started" launcher.log
+
+  release:
+    needs: [version, test-windows, package, smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NOTES: ${{ inputs.notes }}
+      MASTER_SHA: ${{ needs.version.outputs.master_sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: master
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-zips
+          path: dist
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: dist/AscNetLauncher.zip
+      - name: Create the release
+        run: |
+          set -euo pipefail
+          notes="${NOTES//\\n/$'\n'}"
+          printf '%s\n' "$notes" > notes.md
+          gh release create "$VERSION" dist/AscNetLauncher.zip dist/AscNetLauncher.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$MASTER_SHA" \
+            --title "AscNet Launcher v$VERSION" --notes-file notes.md --latest
+      - name: Verify releases/latest
+        run: |
+          set -euo pipefail
+          sleep 5
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+          jq -e --arg v "$VERSION" '.tag_name == $v and .draft == false and .prerelease == false' latest.json
+          want="$(cd dist && printf '%s\n' * | sort)"
+          got="$(jq -r '.assets[].name' latest.json | sort)"
+          [ "$want" = "$got" ] || { printf 'assets differ\nwant:\n%s\ngot:\n%s\n' "$want" "$got"; exit 1; }
+          jq -e --arg d "sha256:$(sha256sum dist/AscNetLauncher.zip | cut -d' ' -f1)" \
+            '.assets[] | select(.name == "AscNetLauncher.zip") | .digest == $d' latest.json >/dev/null
+          gh attestation verify dist/AscNetLauncher.zip --repo "$GITHUB_REPOSITORY"
+          [ "$(grep -cE '^[0-9a-f]{64}  AscNetLauncher\.exe$' dist/AscNetLauncher.sha256)" = 1 ]
+          echo "latest = $VERSION, assets: $got"
