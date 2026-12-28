@@ -114,6 +114,11 @@ namespace AscNet.Test
                     ValidateDlcRelink70Compatibility();
                     return;
                 }
+                if (args.Contains("--dlc-relink-fight-only"))
+                {
+                    ValidateDlcRelinkFight();
+                    return;
+                }
                 if (args.Contains("--cn-sdk-config-only"))
                 {
                     ValidateKuroSdkCompatibilityEndpoints().GetAwaiter().GetResult();
@@ -513,6 +518,11 @@ namespace AscNet.Test
                 if (args.Contains("--stronghold-cycle-only"))
                 {
                     ValidateStrongholdCycle();
+                    return;
+                }
+                if (args.Contains("--stronghold-prefight-only"))
+                {
+                    ValidateStrongholdPreFightCompatibility();
                     return;
                 }
                 if (args.Contains("--stronghold-sweep-only"))
@@ -1685,6 +1695,7 @@ namespace AscNet.Test
                 Step("ValidateConditionsAndTasksCompatibility", () => ValidateConditionsAndTasksCompatibility());
                 Step("ValidateSkyTowerCompatibility", () => ValidateSkyTowerCompatibility());
                 Step("ValidateDlcRelink70Compatibility", () => ValidateDlcRelink70Compatibility());
+                Step("ValidateDlcRelinkFight", () => ValidateDlcRelinkFight());
                 Step("ValidateUltimaAwakenCompatibility", () => ValidateUltimaAwakenCompatibility());
                 Step("ValidateLoadingOptionCompatibility", () => ValidateLoadingOptionCompatibility());
                 Step("ValidateDormDispatchAllCompatibility", () => ValidateDormDispatchAllCompatibility());
@@ -1721,6 +1732,7 @@ namespace AscNet.Test
                 Step("ValidateLoginStallCompatibility", () => ValidateLoginStallCompatibility());
                 Step("ValidateStrongholdSweepCompatibility", () => ValidateStrongholdSweepCompatibility());
                 Step("ValidateStrongholdRelatedFightCompatibility", () => ValidateStrongholdRelatedFightCompatibility());
+                Step("ValidateStrongholdPreFightCompatibility", () => ValidateStrongholdPreFightCompatibility());
                 Step("ValidateTransfiniteAnchorAchievementCompatibility", () => ValidateTransfiniteAnchorAchievementCompatibility());
                 Step("ValidateTransfinitePreFightCompatibility", () => ValidateTransfinitePreFightCompatibility());
                 Step("ValidateUnhandledRequestAnswered", () => ValidateUnhandledRequestAnswered());
@@ -27904,12 +27916,14 @@ namespace AscNet.Test
         private sealed class LoopbackSessionHarness : IDisposable
         {
             private static readonly MessagePackSerializerOptions PacketSerializerOptions = MessagePackSerializerOptions.Standard.WithCompression(MessagePackCompression.Lz4Block);
+            private static readonly MessagePackSerializerOptions PlaintextPacketSerializerOptions = MessagePackSerializerOptions.Standard.WithCompression(MessagePackCompression.None);
 
             private readonly TcpListener listener;
             private readonly TcpClient clientSide;
             private readonly TcpClient sessionSide;
 
             public Session Session { get; }
+            public bool IsEncrypted { get; }
 
             public void CloseClientTransportWithReset()
             {
@@ -27924,8 +27938,10 @@ namespace AscNet.Test
                 string sessionId = "equip-put-on-test",
                 bool startClientLoop = true,
                 bool authenticate = true,
-                int receiveTimeout = 5000)
+                int receiveTimeout = 5000,
+                bool encrypted = true)
             {
+                IsEncrypted = encrypted;
                 listener = new TcpListener(IPAddress.Loopback, port: 0);
                 listener.Start();
 
@@ -27951,10 +27967,10 @@ namespace AscNet.Test
                     Session.Start();
             }
 
-            public static byte[] SerializeClientRequestFrame(string requestName, int packetId, object? request)
+            public static byte[] SerializeClientRequestFrame(string requestName, int packetId, object? request, bool encrypted = true)
             {
                 byte[] content = request is null ? [] : MessagePackSerialize(request.GetType(), request);
-                return SerializeClientRequestFrame(requestName, packetId, content);
+                return SerializeClientRequestFrame(requestName, packetId, content, encrypted);
             }
 
             public static byte[] SerializeClientRequestFrameWithTotalLength(string requestName, int packetId, int totalFrameLength)
@@ -28005,7 +28021,10 @@ namespace AscNet.Test
                 clientSide.GetStream().Write(bytes);
             }
 
-            private static byte[] SerializeClientRequestFrame(string requestName, int packetId, byte[] content)
+            public void SendClientRequest(string requestName, int packetId, object? request) =>
+                WriteClientBytes(SerializeClientRequestFrame(requestName, packetId, request, IsEncrypted));
+
+            private static byte[] SerializeClientRequestFrame(string requestName, int packetId, byte[] content, bool encrypted = true)
             {
                 Packet.Request request = new()
                 {
@@ -28013,13 +28032,15 @@ namespace AscNet.Test
                     Name = requestName,
                     Content = content
                 };
+                MessagePackSerializerOptions opts = encrypted ? PacketSerializerOptions : PlaintextPacketSerializerOptions;
                 byte[] serializedPacket = MessagePackSerializer.Serialize(new Packet
                 {
                     No = 0,
                     Type = Packet.ContentType.Request,
-                    Content = MessagePackSerializer.Serialize(request)
-                }, PacketSerializerOptions);
-                Crypto.HaruCrypt.Encrypt(serializedPacket);
+                    Content = MessagePackSerializer.Serialize(request, PlaintextPacketSerializerOptions)
+                }, opts);
+                if (encrypted)
+                    Crypto.HaruCrypt.Encrypt(serializedPacket);
 
                 byte[] frame = GC.AllocateUninitializedArray<byte>(serializedPacket.Length + sizeof(int));
                 BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(0, sizeof(int)), serializedPacket.Length);
@@ -28040,7 +28061,7 @@ namespace AscNet.Test
                 return payload;
             }
 
-            public Packet ReadPacket(string name)
+            public byte[] ReadRawPacketBody(string name)
             {
                 NetworkStream stream = clientSide.GetStream();
                 byte[] lengthBytes = ReadExact(stream, sizeof(int), $"{name} length");
@@ -28048,9 +28069,20 @@ namespace AscNet.Test
                 if (packetLength <= 0 || packetLength > 1 << 20)
                     throw new InvalidDataException($"{name}: invalid packet length {packetLength}.");
 
-                byte[] packetBytes = ReadExact(stream, packetLength, name);
-                Crypto.HaruCrypt.Decrypt(packetBytes);
-                return MessagePackSerializer.Deserialize<Packet>(packetBytes, PacketSerializerOptions);
+                return ReadExact(stream, packetLength, name);
+            }
+
+            public Packet ReadPacket(string name)
+            {
+                byte[] packetBytes = ReadRawPacketBody(name);
+                if (IsEncrypted)
+                {
+                    Crypto.HaruCrypt.Decrypt(packetBytes);
+                    return MessagePackSerializer.Deserialize<Packet>(packetBytes, PacketSerializerOptions);
+                }
+
+                // Plaintext XFightNetwork frames MUST be uncompressed MessagePack (no HaruCrypt, no LZ4).
+                return MessagePackSerializer.Deserialize<Packet>(packetBytes, PlaintextPacketSerializerOptions);
             }
 
             public bool TryReadAvailablePacket(string name, out Packet packet)
@@ -28073,13 +28105,15 @@ namespace AscNet.Test
                     Name = name,
                     Content = content
                 };
+                MessagePackSerializerOptions opts = IsEncrypted ? PacketSerializerOptions : PlaintextPacketSerializerOptions;
                 byte[] serializedPacket = MessagePackSerializer.Serialize(new Packet
                 {
                     No = 0,
                     Type = Packet.ContentType.Push,
-                    Content = MessagePackSerializer.Serialize(push)
-                }, PacketSerializerOptions);
-                Crypto.HaruCrypt.Encrypt(serializedPacket);
+                    Content = MessagePackSerializer.Serialize(push, PlaintextPacketSerializerOptions)
+                }, opts);
+                if (IsEncrypted)
+                    Crypto.HaruCrypt.Encrypt(serializedPacket);
 
                 byte[] sendBytes = GC.AllocateUninitializedArray<byte>(serializedPacket.Length + sizeof(int));
                 BinaryPrimitives.WriteInt32LittleEndian(sendBytes.AsSpan()[..sizeof(int)], serializedPacket.Length);
