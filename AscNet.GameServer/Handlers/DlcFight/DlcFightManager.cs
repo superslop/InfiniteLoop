@@ -70,6 +70,7 @@ public static class DlcFightManager
         ReadyBarrierTimeoutMsOverride = null;
         LoadingStageBarrierTimeoutMsOverride = null;
         PostSettleFinishDelayMsOverride = null;
+        DlcFightSession.HostStartFightLeadTimeoutMsOverride = null;
         EnableBackgroundWrestleTick = true;
         LocalMainSessionResolverOverride = null;
     }
@@ -357,6 +358,8 @@ public static class DlcFightManager
             session.SendResponse(new FightHeartbeatResponse { Code = 0 }, request.Id);
         else if (name == "LeaveWorldRequest")
             session.SendResponse(new LeaveWorldResponse { Code = 0 }, request.Id);
+        else if (name == "LeaveFightRequest")
+            session.SendResponse(new LeaveFightResponse { Code = 0 }, request.Id);
         else if (Session.IsSafeRpcIdentifier(name))
             session.SendResponse(
                 (name.EndsWith("Request", StringComparison.Ordinal) ? name[..^7] : name) + "Response",
