@@ -383,6 +383,9 @@ internal partial class Program
 
             // 22. Dual-channel World Relink recruitment (CH1 + CH8): live pushes, no duplicates, history replay, P2P self-echo dedup, CH1 inbound & key isolation.
             ValidateDualChannelWorldRecruitChat(verifiedGmNodeId);
+
+            // 23. Guild P2P fixes: shadow name collision, invite persistence, join/leave news & Bureau chat, Hall of Honor stats, rankings merge, and dorm sync.
+            ValidateP2PGuildSyncAndDormFixes(harness, localPlayer, verifiedGmNodeId);
         }
         finally
         {
@@ -922,7 +925,11 @@ internal partial class Program
             var challengeSectionRow = allBossSections.First(s => s.Id == defaultSection && s.AfreshId == grade8.AfreshId && s.StageId.Count > 0);
             int challengeStageId = challengeSectionRow.StageId[0];
             ppcState.BossActivityNo = activityNo;
+            ppcState.BossOldLevelType = 7;
+            ppcState.BossMaxScore = grade8.NeedScore;
+            ppcState.BossTierOverridden = false;
             ppcState.BossLevelType = 8;
+            ppcState.BossListOptions = new Dictionary<int, List<int>> { [8] = bossSectionRows.Select(s => s.SectionId).ToList() };
             ppcState.BossTotalScore = 1_860_000;
             ppcState.BossLastScoreTime = 1_766_400_222;
             ppcState.BossList = bossSectionRows.Select(s => s.SectionId).ToList();
@@ -999,6 +1006,8 @@ internal partial class Program
             int seed1AreaId = ArenaModule.SelectedAreas(currentArenaActivity, localPlayer.PlayerData.Id, wzChal, 0)[0];
             ppcState.ArenaChallengeId = wzChal.ChallengeId;
             ppcState.ArenaLevel = wzChal.ArenaLv;
+            ppcState.ArenaContributeScore = ArenaModule.MinimumReachableContributeScore(wzChal.ArenaLv);
+            ppcState.ArenaTierOverridden = false;
             ppcState.ArenaZoneOverrideAreaId = 0;
             ppcState.ArenaAreaMaxPoints.Clear();
             ppcState.ArenaAreaMaxPoints[seed1AreaId] = 500_000;
@@ -1038,7 +1047,11 @@ internal partial class Program
 
             // Non-vacuous PPC publish suppression + positive control: restore full valid Ultimate + Intensive state while tainted.
             Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            ppcState.BossOldLevelType = 7;
+            ppcState.BossMaxScore = grade8.NeedScore;
+            ppcState.BossTierOverridden = false;
             ppcState.BossLevelType = 8;
+            ppcState.BossListOptions = new Dictionary<int, List<int>> { [8] = bossSectionRows.Select(s => s.SectionId).ToList() };
             ppcState.BossList = bossSectionRows.Select(s => s.SectionId).ToList();
             ppcState.BossStageRecords = bossSectionRows
                 .Select(s => new AscNet.Common.Database.BossSingleStageRecordState { StageId = s.StageId[0], Score = 620_000, MaxScore = 620_000, Characters = [ownedCharId], MaxCharacters = [ownedCharId] })
@@ -1143,7 +1156,11 @@ internal partial class Program
             AssertEqual(true, archivedTainted.IsTainted, "archived record from tainted Normal PPC cycle preserves IsTainted=true");
 
             Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            ppcState.BossOldLevelType = 7;
+            ppcState.BossMaxScore = grade8.NeedScore;
+            ppcState.BossTierOverridden = false;
             ppcState.BossLevelType = 8;
+            ppcState.BossListOptions = new Dictionary<int, List<int>> { [8] = bossSectionRows.Select(s => s.SectionId).ToList() };
             ppcState.BossList = bossSectionRows.Select(s => s.SectionId).ToList();
             ppcState.BossStageRecords.Clear();
             ppcState.BossCharacterPoints.Clear();
@@ -1168,6 +1185,8 @@ internal partial class Program
             ppcState.ArenaJoinActivity = currentArenaActivity;
             ppcState.ArenaChallengeId = wzChal.ChallengeId;
             ppcState.ArenaLevel = wzChal.ArenaLv;
+            ppcState.ArenaContributeScore = ArenaModule.MinimumReachableContributeScore(wzChal.ArenaLv);
+            ppcState.ArenaTierOverridden = false;
             ppcState.ArenaTaintedActivityNo = 0;
             ppcState.ArenaZoneOverrideAreaId = 0;
             ppcState.ArenaFluctuationLevel = 0;
@@ -1239,6 +1258,602 @@ internal partial class Program
             AssertEqual(true, reconnCmds.Any(c => c.Contains("\"board\":\"warzone\"", StringComparison.Ordinal)), "clean WZ fight during transient disconnect publishes after reconnect");
             AssertEqual(true, reconnCmds.Any(c => c.Contains($"\"board\":\"ppc:{activityNo}\"", StringComparison.Ordinal)), "clean Normal PPC fight during transient disconnect publishes after reconnect");
             AssertEqual(true, reconnCmds.Any(c => c.Contains($"\"board\":\"ppc_challenge:{activityNo}\"", StringComparison.Ordinal)), "clean Intensive PPC fight during transient disconnect publishes after reconnect");
+
+            // 5. Offline tier-set -> P2P toggle-on regression suite ("set Legend when turn off P2P and turn it on after"):
+            // 5a. Player legitimately in Hero (ContributeScore = 45) turns off P2P, sets Legend, fights offline, turns P2P back on ->
+            //     immediately restored to Hero (45 ContributeScore), offline Legend score cleared, never stays in Legend!
+            var allWzChallenges = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.fuben.arena.ChallengeAreaTable>()
+                .Where(c => localPlayer.PlayerData.Level >= c.MinLv && localPlayer.PlayerData.Level <= c.MaxLv)
+                .ToList();
+            var eliteChal = allWzChallenges.Single(c => c.ArenaLv == 4);
+            var heroChal = allWzChallenges.Single(c => c.ArenaLv == 6);
+            var legendChal = allWzChallenges.Single(c => c.ArenaLv == 7);
+
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "0");
+            ppcState.ArenaActivityNo = currentArenaActivity;
+            ppcState.ArenaLevel = heroChal.ArenaLv;
+            ppcState.ArenaChallengeId = heroChal.ChallengeId;
+            ppcState.ArenaContributeScore = 45;
+            ppcState.ArenaProtectedScore = 1;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaTaintedActivityNo = 0;
+            ArenaModule.SetTierFromCommand(harness.Session, "Legend");
+            AssertEqual(legendChal.ArenaLv, ppcState.ArenaLevel, "offline /warzone tier Legend applies in offline solo mode");
+            AssertEqual(true, ppcState.ArenaTierOverridden, "offline /warzone tier marks ArenaTierOverridden");
+            ppcState.ArenaJoined = true;
+            ppcState.ArenaJoinActivity = currentArenaActivity;
+            ppcState.ArenaAreaMaxPoints[seed1AreaId] = 950_000;
+            ppcState.ArenaPoint = 950_000;
+
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            while (harness.TryReadAvailablePacket("drain before P2P toggle-on WZ ScoreQuery", out _)) { }
+            InvokeRegisteredRequestHandler("ScoreQueryRequest", harness.Session, 77_310, new Dictionary<string, object>());
+            AscNet.GameServer.Handlers.ScoreQueryResponse restoredWzScore = ReadResponsePayload<AscNet.GameServer.Handlers.ScoreQueryResponse>(harness, 77_310, nameof(AscNet.GameServer.Handlers.ScoreQueryResponse), "P2P toggle-on WZ ScoreQuery", maxPacketsToRead: 16);
+            AssertEqual(heroChal.ArenaLv, restoredWzScore.ArenaLevel, "turning P2P back on immediately reverts offline Legend back to earned Hero tier");
+            AssertEqual(heroChal.ChallengeId, restoredWzScore.ChallengeId, "turning P2P back on restores earned Hero ChallengeId");
+            AssertEqual(45, ppcState.ArenaContributeScore, "turning P2P back on preserves earned Hero ContributeScore");
+            AssertEqual(1, ppcState.ArenaProtectedScore, "turning P2P back on preserves earned Hero ProtectedScore");
+            AssertEqual(0, ppcState.ArenaPoint, "turning P2P back on clears offline Legend points");
+            AssertEqual(false, ppcState.ArenaJoined, "turning P2P back on clears offline Legend room join");
+            AssertEqual(0, ppcState.ArenaTaintedActivityNo, "wiping offline points and restoring clean tier clears cycle taint for future clean P2P runs");
+
+            // 5b. Offline Legend across cycle rollover: setting Legend offline in previous cycle and turning P2P on after rollover
+            //     restores initial Elite BEFORE SettleCycle (no Legend Keep/Down rewards, no demote-to-Hero shortcut, no P2P publish).
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "0");
+            ppcState.ArenaActivityNo = currentArenaActivity - 2;
+            ppcState.ArenaLevel = eliteChal.ArenaLv;
+            ppcState.ArenaChallengeId = eliteChal.ChallengeId;
+            ppcState.ArenaContributeScore = 0;
+            ppcState.ArenaProtectedScore = 0;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaTaintedActivityNo = 0;
+            // Set Legend directly for the simulated past cycle without ReconcileLive advancing the clock early.
+            ppcState.ArenaCleanLevel = eliteChal.ArenaLv;
+            ppcState.ArenaCleanContributeScore = 0;
+            ppcState.ArenaCleanProtectedScore = 0;
+            ppcState.ArenaTierOverridden = true;
+            ppcState.ArenaLevel = legendChal.ArenaLv;
+            ppcState.ArenaChallengeId = legendChal.ChallengeId;
+            ppcState.ArenaJoined = true;
+            ppcState.ArenaJoinActivity = currentArenaActivity - 2;
+            ppcState.ArenaPoint = 1_200_000;
+            ppcState.ArenaTaintedActivityNo = currentArenaActivity - 2;
+
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            (ActivityResultNotify? rolloverNotify, NotifyArenaActivity rolloverActivity) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(true, rolloverNotify is not null, "rollover after offline Legend produces cycle settlement");
+            AssertEqual(eliteChal.ChallengeId, rolloverNotify!.ChallengeId, "rollover settles restored Elite tier rather than Legend");
+            AssertEqual(eliteChal.ArenaLv, rolloverActivity.ArenaLevel, "player starts new P2P cycle in Elite, not Legend or Hero");
+
+            // 5c. Retroactive pre-patch save protection: an account already sitting in Legend with ArenaContributeScore = 0
+            //     (from pre-fix /warzone tier Legend) is reverted to Elite on P2P, whereas an earned Legend (ContributeScore >= 20) stays in Legend.
+            ppcState.ArenaActivityNo = currentArenaActivity;
+            ppcState.ArenaLevel = legendChal.ArenaLv;
+            ppcState.ArenaChallengeId = legendChal.ChallengeId;
+            ppcState.ArenaContributeScore = 0;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaPoint = 777_000;
+            (_, NotifyArenaActivity retroActivity) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteChal.ArenaLv, retroActivity.ArenaLevel, "retroactive pre-patch Legend save with 0 ContributeScore reverts to Elite on P2P");
+            AssertEqual(0, ppcState.ArenaPoint, "retroactive revert clears cheated Legend points");
+
+            ppcState.ArenaLevel = legendChal.ArenaLv;
+            ppcState.ArenaChallengeId = legendChal.ChallengeId;
+            ppcState.ArenaContributeScore = ArenaModule.MinimumReachableContributeScore(legendChal.ArenaLv);
+            ppcState.ArenaTierOverridden = false;
+            (_, NotifyArenaActivity legitLegendActivity) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(legendChal.ArenaLv, legitLegendActivity.ArenaLevel, "earned Legend save with reachable ContributeScore stays in Legend on P2P");
+
+            // 5d. Offline tainted rollover farming: Hero (100 ContributeScore) plays tainted offline fight and promotes offline to Legend
+            //     (ContributeScore = 25); turning P2P back on restores pre-promotion clean Hero (100 ContributeScore).
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "0");
+            ppcState.ArenaActivityNo = currentArenaActivity - 2;
+            ppcState.ArenaLevel = heroChal.ArenaLv;
+            ppcState.ArenaChallengeId = heroChal.ChallengeId;
+            ppcState.ArenaContributeScore = 100;
+            ppcState.ArenaProtectedScore = 0;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaPoint = 1_500_000;
+            ppcState.ArenaTaintedActivityNo = currentArenaActivity - 2;
+            (_, NotifyArenaActivity offlinePromoted) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(legendChal.ArenaLv, offlinePromoted.ArenaLevel, "offline tainted cycle still promotes in solo offline mode");
+            AssertEqual(true, ppcState.ArenaTierOverridden, "offline promotion from tainted cycle marks ArenaTierOverridden");
+
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            (_, NotifyArenaActivity restoredFromOfflinePromo) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(heroChal.ArenaLv, restoredFromOfflinePromo.ArenaLevel, "turning P2P back on reverts offline tainted promotion back to Hero");
+            AssertEqual(100, ppcState.ArenaContributeScore, "turning P2P back on restores pre-offline-promotion Hero ContributeScore");
+
+            // 5e. Pain Cage equivalent: turning off P2P, running /ppc tier 8 without 1M score prerequisite, and turning P2P back on
+            //     reverts Ultimate (8) back to Advanced (7) both same-week and retroactively.
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "0");
+            ppcState.BossActivityNo = activityNo;
+            ppcState.BossOldLevelType = 7;
+            ppcState.BossMaxScore = 0;
+            ppcState.BossLevelType = 7;
+            ppcState.BossTierOverridden = false;
+            ppcState.BossListOptions = new();
+            _ = buildBossLogin.Invoke(null, [localPlayer, (long?)null]);
+            AssertEqual(7, ppcState.BossLevelType, "fresh Lv120 account starts in Advanced PPC (7)");
+            BossModule.SetTierFromCommand(harness.Session, 8);
+            AssertEqual(8, ppcState.BossLevelType, "offline /ppc tier 8 applies in solo offline mode");
+            AssertEqual(true, ppcState.BossTierOverridden, "offline /ppc tier 8 marks BossTierOverridden");
+
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            _ = buildBossLogin.Invoke(null, [localPlayer, (long?)null]);
+            AssertEqual(7, ppcState.BossLevelType, "turning P2P back on reverts offline /ppc tier 8 back to Advanced (7)");
+            AssertEqual(false, ppcState.BossListOptions.ContainsKey(8), "Ultimate (8) removed from BossListOptions on P2P without 1M unlock");
+
+            // Retroactive pre-patch /ppc tier 8 save (BossTierOverridden=false, BossMaxScore=0) also reverts to Advanced (7) on P2P.
+            ppcState.BossLevelType = 8;
+            ppcState.BossTierOverridden = false;
+            ppcState.BossMaxScore = 0;
+            ppcState.BossListOptions[8] = bossSectionRows.Select(s => s.SectionId).ToList();
+            _ = buildBossLogin.Invoke(null, [localPlayer, (long?)null]);
+            AssertEqual(7, ppcState.BossLevelType, "retroactive un-earned Ultimate PPC save reverts to Advanced (7) on P2P");
+
+            // 5f. Verified GM online on P2P can set Legend and Ultimate PPC, and keeps them (and custom Intensive selection)
+            //     across ReconcileLogin / ResolveChallengeData even before sidecar handshake.
+            P2PBridge.HandleEventLine($$"""{"event":"ready","node_id":"{{verifiedGmNodeId}}","synthetic_uid":1200000202}""");
+            ArenaModule.SetTierFromCommand(harness.Session, "Legend");
+            BossModule.SetTierFromCommand(harness.Session, 8);
+            int gmAltFeatureGroup = allFeatureGroups.Count > 0 ? allFeatureGroups[0].Id : defaultFeatureGroup;
+            ppcState.BossChallengeSelectedFeatureGroup = gmAltFeatureGroup;
+            P2PBridge.SetLocalIdentityForTests(null, 0u); // simulate startup before sidecar ready event
+            (_, NotifyArenaActivity gmStartupArena) = ArenaModule.ReconcileLogin(harness.Session);
+            _ = buildBossLogin.Invoke(null, [localPlayer, (long?)null]);
+            _ = resolveChallengeData.Invoke(null, [ppcState, grade8]);
+            AssertEqual(legendChal.ArenaLv, gmStartupArena.ArenaLevel, "verified GM-set Legend survives startup ReconcileLogin before sidecar handshake");
+            AssertEqual(8, ppcState.BossLevelType, "verified GM-set Ultimate PPC survives startup BuildLoginData before sidecar handshake");
+            AssertEqual(gmAltFeatureGroup, ppcState.BossChallengeSelectedFeatureGroup, "custom Intensive feature group is not overwritten before sidecar handshake");
+            P2PBridge.HandleEventLine("""{"event":"ready","node_id":"nonGmCompNode","synthetic_uid":1200000201}""");
+
+            // 5g. Bracket desync (ArenaLevel=4 Elite + ArenaChallengeId=16 Legend) and lowered Commandant level (<80 in Legend)
+            //     both revert cleanly via EnforceP2PTierLegitimacy without crashing login.
+            ppcState.ArenaActivityNo = currentArenaActivity;
+            ppcState.ArenaLevel = eliteChal.ArenaLv;
+            ppcState.ArenaChallengeId = legendChal.ChallengeId;
+            ppcState.ArenaContributeScore = 0;
+            ppcState.ArenaTierOverridden = false;
+            (_, NotifyArenaActivity desyncReverted) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteChal.ChallengeId, desyncReverted.ChallengeId, "mismatched ArenaLevel=4 + ArenaChallengeId=16 reverts ChallengeId to Elite");
+
+            ppcState.ArenaLevel = legendChal.ArenaLv;
+            ppcState.ArenaChallengeId = legendChal.ChallengeId;
+            ppcState.ArenaContributeScore = ArenaModule.MinimumReachableContributeScore(legendChal.ArenaLv);
+            ppcState.ArenaTierOverridden = false;
+            localPlayer.PlayerData.Level = 50;
+            (_, NotifyArenaActivity lowLevelReverted) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(4, lowLevelReverted.ArenaLevel, "lowered Commandant level (<80) in Legend reverts cleanly to Lv50 Elite without crashing");
+            localPlayer.PlayerData.Level = 120;
+
+            // 5h. MongoDB BSON round-trip of override/clean fields, BossClaimedRewardIds preservation (no weekly reward duplication),
+            //     clean pre-command archive preservation, and live NotifyFubenBossSingleData push on tier reversion.
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "0");
+            ppcState.ArenaActivityNo = currentArenaActivity;
+            ppcState.ArenaLevel = heroChal.ArenaLv;
+            ppcState.ArenaChallengeId = heroChal.ChallengeId;
+            ppcState.ArenaContributeScore = 50;
+            ppcState.ArenaProtectedScore = 1;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaCleanTierSuspended = false;
+            ArenaModule.SetTierFromCommand(harness.Session, "Legend");
+
+            ppcState.BossActivityNo = activityNo;
+            ppcState.BossOldLevelType = 7;
+            ppcState.BossMaxScore = 0;
+            ppcState.BossLevelType = 7;
+            ppcState.BossTierOverridden = false;
+            ppcState.BossNormalTaintedActivityNo = 0;
+            ppcState.BossListOptions = new();
+            _ = buildBossLogin.Invoke(null, [localPlayer, (long?)null]);
+            int cleanTier7Section = ppcState.BossList[0];
+            int cleanTier7Stage = allBossSections.First(s => s.SectionId == cleanTier7Section && s.AfreshId == grade8.AfreshId).StageId[0];
+            ppcState.BossHistory.RemoveAll(h => h.StageId == cleanTier7Stage);
+            ppcState.BossStageRecords =
+            [
+                new AscNet.Common.Database.BossSingleStageRecordState
+                {
+                    StageId = cleanTier7Stage,
+                    Score = 210_000,
+                    MaxScore = 210_000,
+                    Characters = [ownedCharId],
+                    MaxCharacters = [ownedCharId]
+                }
+            ];
+            ppcState.BossClaimedRewardIds = [701, 702];
+            BossModule.SetTierFromCommand(harness.Session, 8);
+            AssertEqual(false, ppcState.BossHistory.Single(h => h.StageId == cleanTier7Stage).IsTainted,
+                "clean pre-command PPC record archived during offline /ppc tier switch stays untainted");
+
+            AscNet.Common.Database.Player reloadedPlayer = AscNet.Common.Database.Player.TryFromPlayerId(localPlayer.PlayerData.Id)!;
+            AssertEqual(true, reloadedPlayer.SimulatedBattlefield.ArenaTierOverridden, "MongoDB BSON persists ArenaTierOverridden");
+            AssertEqual(heroChal.ArenaLv, reloadedPlayer.SimulatedBattlefield.ArenaCleanLevel, "MongoDB BSON persists ArenaCleanLevel");
+            AssertEqual(50, reloadedPlayer.SimulatedBattlefield.ArenaCleanContributeScore, "MongoDB BSON persists ArenaCleanContributeScore");
+            AssertEqual(true, reloadedPlayer.SimulatedBattlefield.BossTierOverridden, "MongoDB BSON persists BossTierOverridden");
+            AssertEqual(7, reloadedPlayer.SimulatedBattlefield.BossCleanLevelType, "MongoDB BSON persists BossCleanLevelType");
+
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            while (harness.TryReadAvailablePacket("drain before live PPC tier revert check", out _)) { }
+            InvokeRegisteredRequestHandler(nameof(BossSingleRankInfoRequest), harness.Session, 77_320, new BossSingleRankInfoRequest { SectionId = 0 });
+            bool sawLiveBossPush = false;
+            for (int i = 0; i < 16; i++)
+            {
+                if (!harness.TryReadAvailablePacket("read live PPC tier revert packets", out Packet pkt))
+                    break;
+                if (pkt.Type == Packet.ContentType.Push)
+                {
+                    Packet.Push push = MessagePack.MessagePackSerializer.Deserialize<Packet.Push>(pkt.Content);
+                    if (push.Name == nameof(NotifyFubenBossSingleData))
+                    {
+                        NotifyFubenBossSingleData bossPush = MessagePack.MessagePackSerializer.Deserialize<NotifyFubenBossSingleData>(push.Content);
+                        AssertEqual(7, bossPush.FubenBossSingleData.LevelType, "live PPC tier revert pushes LevelType=7");
+                        sawLiveBossPush = true;
+                    }
+                }
+            }
+            AssertEqual(true, sawLiveBossPush, "live PPC handler pushes NotifyFubenBossSingleData on tier reversion");
+            AssertEqual(2, ppcState.BossClaimedRewardIds.Count, "PPC tier reversion preserves BossClaimedRewardIds to prevent duplicate weekly rewards");
+            AssertEqual(activityNo, ppcState.BossNormalTaintedActivityNo, "PPC tier reversion keeps normal taint so offline stamina/attempt resets cannot farm P2P PPC");
+            AssertEqual(activityNo, ppcState.BossChallengeTaintedActivityNo, "PPC tier reversion keeps intensive taint so offline PPC runs cannot farm P2P Intensive");
+
+            // 5i. War Zone Commandant-level bracket sync (Lv 1 -> 120 unscored, stuck Challenge 10 -> 12 migration,
+            //     and anti-upgrade guard keeping easier Challenge 11 scores out of harder Challenge 12 mid-week).
+            var allEliteChallenges = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.fuben.arena.ChallengeAreaTable>()
+                .Where(c => c.ArenaLv == eliteChal.ArenaLv)
+                .OrderBy(c => c.ChallengeId)
+                .ToList();
+            var eliteLowChal = allEliteChallenges.Single(c => 1 >= c.MinLv && 1 <= c.MaxLv);       // Challenge 10 (Lv 1-54)
+            var eliteMidChal = allEliteChallenges.Single(c => 70 >= c.MinLv && 70 <= c.MaxLv);     // Challenge 11 (Lv 55-79)
+
+            // 5i-1: New Lv 1 account initialized into Challenge 10 levels up to 120 -> immediately moves to Challenge 12.
+            localPlayer.PlayerData.Level = 1;
+            ppcState.ArenaActivityNo = 0;
+            ppcState.ArenaLevel = 0;
+            ppcState.ArenaChallengeId = 0;
+            ppcState.ArenaContributeScore = 0;
+            ppcState.ArenaProtectedScore = 0;
+            ppcState.ArenaCleanLevel = 0;
+            ppcState.ArenaCleanContributeScore = 0;
+            ppcState.ArenaCleanProtectedScore = 0;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaTaintedActivityNo = 0;
+            ppcState.ArenaJoined = false;
+            ppcState.ArenaJoinActivity = 0;
+            ppcState.ArenaPoint = 0;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            ppcState.ArenaStageMaxPoints.Clear();
+            ppcState.ArenaDistributeMaxPoints.Clear();
+            ppcState.ArenaAreaStageBestRecords?.Clear();
+            ppcState.ArenaAreaLineups?.Clear();
+            (_, NotifyArenaActivity lv1Init) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteLowChal.ChallengeId, lv1Init.ChallengeId, "Lv 1 account initializes into Lv 1-54 Elite bracket");
+            localPlayer.PlayerData.Level = 120;
+            while (harness.TryReadAvailablePacket("drain before OnPlayerLevelChanged", out _)) { }
+            ArenaModule.OnPlayerLevelChanged(harness.Session);
+            AssertEqual(eliteChal.ChallengeId, ppcState.ArenaChallengeId, "leveling up to Lv 120 immediately aligns unscored Elite bracket to Lv 80-120");
+            bool sawBracketPush = false;
+            for (int i = 0; i < 8 && harness.TryReadAvailablePacket("read OnPlayerLevelChanged push", out Packet lvPkt); i++)
+            {
+                if (lvPkt.Type == Packet.ContentType.Push)
+                {
+                    Packet.Push push = MessagePack.MessagePackSerializer.Deserialize<Packet.Push>(lvPkt.Content);
+                    if (push.Name == nameof(NotifyArenaActivity))
+                    {
+                        NotifyArenaActivity pushedAct = MessagePack.MessagePackSerializer.Deserialize<NotifyArenaActivity>(push.Content);
+                        AssertEqual(eliteChal.ChallengeId, pushedAct.ChallengeId, "OnPlayerLevelChanged pushes updated ChallengeId=12");
+                        sawBracketPush = true;
+                    }
+                }
+            }
+            AssertEqual(true, sawBracketPush, "OnPlayerLevelChanged pushes NotifyArenaActivity when bracket changes");
+
+            // 5i-2: Existing Lv 120 account stuck in Challenge 10 with a legitimate score migrates cleanly to Challenge 12,
+            //       keeps its score, publishes under bracket 12, and ranks #1 in Points Ranking.
+            List<int> eliteLowAreas = ArenaModule.SelectedAreas(currentArenaActivity, localPlayer.PlayerData.Id, eliteLowChal, 0);
+            ppcState.ArenaActivityNo = currentArenaActivity;
+            ppcState.ArenaLevel = eliteChal.ArenaLv;
+            ppcState.ArenaChallengeId = eliteLowChal.ChallengeId;
+            ppcState.ArenaJoined = true;
+            ppcState.ArenaJoinActivity = currentArenaActivity;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaTaintedActivityNo = 0;
+            ppcState.ArenaZoneOverrideAreaId = 0;
+            ppcState.ArenaFluctuationLevel = 0;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            ppcState.ArenaStageMaxPoints.Clear();
+            ppcState.ArenaAreaLineups?.Clear();
+            ppcState.ArenaAreaMaxPoints[eliteLowAreas[0]] = 27_071_027;
+            ppcState.ArenaAreaMaxPoints[eliteLowAreas[1]] = 22_945_070;
+            ppcState.ArenaPoint = 50_016_097;
+            ppcState.ArenaLastPointTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            (_, NotifyArenaActivity migratedActivity) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteChal.ChallengeId, migratedActivity.ChallengeId, "scored Lv 120 stuck in Challenge 10 migrates cleanly to Challenge 12");
+            AssertEqual(50_016_097, ppcState.ArenaPoint, "Challenge 10 -> 12 migration preserves legitimate score");
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+            ArenaModule.PublishCurrentScoreIfEligible(harness.Session);
+            AssertEqual(true, P2PBridge.TryDequeueOutboundCommandForTests(out string migratedPubCmd)
+                && migratedPubCmd.Contains("\"board\":\"warzone\"", StringComparison.Ordinal)
+                && migratedPubCmd.Contains($"\"bracket\":{eliteChal.ChallengeId}", StringComparison.Ordinal),
+                "migrated Lv 120 War Zone score republishes into bracket 12");
+            while (harness.TryReadAvailablePacket("drain before migrated WZ rank", out _)) { }
+            InvokeRegisteredRequestHandler(nameof(ArenaChallengeGetRankRequest), harness.Session, 77_330,
+                new ArenaChallengeGetRankRequest { ChallengeId = eliteChal.ChallengeId });
+            ArenaChallengeGetRankResponse migratedRankResp = ReadResponsePayload<ArenaChallengeGetRankResponse>(
+                harness, 77_330, nameof(ArenaChallengeGetRankResponse), "migrated WZ Points Ranking", maxPacketsToRead: 8);
+            AssertEqual(1, migratedRankResp.Ranking, "migrated Lv 120 player ranks #1 in Challenge 12 Points Ranking");
+            AssertEqual(true, migratedRankResp.Rank.RankPlayer.Any(p => p.PlayerId == localPlayer.PlayerData.Id && p.Score == 50_016_097),
+                "migrated Lv 120 player appears in Challenge 12 RankPlayer list");
+
+            // 5i-3: Mid-week level-up from easier Lv 55-79 bracket (Challenge 11) with an existing score stays in Challenge 11
+            //       for the rest of the cycle instead of carrying an easier-bracket score into Challenge 12.
+            localPlayer.PlayerData.Level = 80;
+            ppcState.ArenaLevel = eliteChal.ArenaLv;
+            ppcState.ArenaChallengeId = eliteMidChal.ChallengeId;
+            ppcState.ArenaJoined = true;
+            ppcState.ArenaJoinActivity = currentArenaActivity;
+            ppcState.ArenaPoint = 20_000_000;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            ppcState.ArenaAreaMaxPoints[eliteLowAreas[0]] = 20_000_000;
+            (_, NotifyArenaActivity keptMidActivity) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteMidChal.ChallengeId, keptMidActivity.ChallengeId,
+                "scored mid-week level-up from easier Challenge 11 stays in Challenge 11 until rollover");
+            localPlayer.PlayerData.Level = 120;
+
+            // 5j. Zero-point taint cleanup after offline /warzone reset + non-zero offline taint preservation
+            //     + offline /warzone tier elite -> /warzone reset cannot strip Hero clean tier.
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "0");
+            ppcState.ArenaLevel = eliteChal.ArenaLv;
+            ppcState.ArenaChallengeId = eliteLowChal.ChallengeId;
+            ppcState.ArenaContributeScore = 0;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaTaintedActivityNo = 0;
+            try { ArenaModule.ResetFromCommand(harness.Session); } catch (CommandMessageCallbackException) { }
+            AssertEqual(eliteChal.ChallengeId, ppcState.ArenaChallengeId, "offline /warzone reset aligns Elite bracket to Lv 120");
+            AssertEqual(0, ppcState.ArenaPoint, "offline /warzone reset clears score to 0");
+            AssertEqual(currentArenaActivity, ppcState.ArenaTaintedActivityNo, "offline /warzone reset taints while offline");
+
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            (_, NotifyArenaActivity cleanAfterReset) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteChal.ChallengeId, cleanAfterReset.ChallengeId, "returning to P2P after 0-point /warzone reset keeps clean Challenge 12");
+            AssertEqual(0, ppcState.ArenaTaintedActivityNo, "returning to P2P with 0 points on clean Elite clears cycle taint");
+            ppcState.ArenaJoined = true;
+            ppcState.ArenaJoinActivity = currentArenaActivity;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            ppcState.ArenaAreaMaxPoints[eliteLowAreas[0]] = 30_091_947;
+            ppcState.ArenaAreaMaxPoints[eliteLowAreas[1]] = 21_911_763;
+            ppcState.ArenaPoint = 52_003_710;
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+            ArenaModule.PublishCurrentScoreIfEligible(harness.Session);
+            AssertEqual(true, P2PBridge.TryDequeueOutboundCommandForTests(out string cleanPostResetPub)
+                && cleanPostResetPub.Contains("\"board\":\"warzone\"", StringComparison.Ordinal)
+                && cleanPostResetPub.Contains($"\"bracket\":{eliteChal.ChallengeId}", StringComparison.Ordinal)
+                && cleanPostResetPub.Contains("52003710", StringComparison.Ordinal),
+                "clean P2P score earned after 0-point reset publishes to bracket 12");
+            while (harness.TryReadAvailablePacket("drain before clean post-reset rank", out _)) { }
+            InvokeRegisteredRequestHandler(nameof(ArenaChallengeGetRankRequest), harness.Session, 77_331,
+                new ArenaChallengeGetRankRequest { ChallengeId = eliteChal.ChallengeId });
+            ArenaChallengeGetRankResponse cleanPostResetRank = ReadResponsePayload<ArenaChallengeGetRankResponse>(
+                harness, 77_331, nameof(ArenaChallengeGetRankResponse), "clean post-reset WZ Points Ranking", maxPacketsToRead: 8);
+            AssertEqual(1, cleanPostResetRank.Ranking, "clean P2P score after 0-point reset ranks #1 instead of 0 No. Ranking");
+
+            // Non-zero offline tainted score MUST remain suppressed on P2P.
+            ppcState.ArenaTaintedActivityNo = currentArenaActivity;
+            (_, _) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(currentArenaActivity, ppcState.ArenaTaintedActivityNo, "non-zero tainted score keeps cycle taint on P2P");
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+            ArenaModule.PublishCurrentScoreIfEligible(harness.Session);
+            AssertEqual(false, P2PBridge.TryDequeueOutboundCommandForTests(out _), "non-zero tainted score is never published on P2P");
+            while (harness.TryReadAvailablePacket("drain before tainted rank check", out _)) { }
+            InvokeRegisteredRequestHandler(nameof(ArenaChallengeGetRankRequest), harness.Session, 77_332,
+                new ArenaChallengeGetRankRequest { ChallengeId = eliteChal.ChallengeId });
+            ArenaChallengeGetRankResponse taintedRankResp = ReadResponsePayload<ArenaChallengeGetRankResponse>(
+                harness, 77_332, nameof(ArenaChallengeGetRankResponse), "non-zero tainted WZ Points Ranking", maxPacketsToRead: 8);
+            AssertEqual(0, taintedRankResp.Ranking, "non-zero tainted score remains suppressed in Points Ranking");
+
+            // Offline Hero -> /warzone tier elite -> /warzone reset cannot erase Hero clean tier on P2P return.
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "0");
+            ppcState.ArenaLevel = heroChal.ArenaLv;
+            ppcState.ArenaChallengeId = heroChal.ChallengeId;
+            ppcState.ArenaContributeScore = 50;
+            ppcState.ArenaProtectedScore = 1;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaTaintedActivityNo = 0;
+            ArenaModule.SetTierFromCommand(harness.Session, "Elite");
+            try { ArenaModule.ResetFromCommand(harness.Session); } catch (CommandMessageCallbackException) { }
+            AssertEqual(true, ppcState.ArenaTierOverridden, "offline /warzone reset after tier override preserves ArenaTierOverridden");
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            (_, NotifyArenaActivity restoredHeroAfterReset) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(heroChal.ArenaLv, restoredHeroAfterReset.ArenaLevel, "Hero player cannot smurf Elite via offline tier+reset");
+            AssertEqual(50, ppcState.ArenaContributeScore, "Hero ContributeScore restored after offline tier+reset");
+            AssertEqual(0, ppcState.ArenaTaintedActivityNo, "restored Hero starts clean with 0 taint");
+
+            // 5k. Security & client-contract regression suite (review findings):
+            // 5k-1: Mid-fight level-up (Challenge 11 Lv 79 -> Lv 120) cannot smuggle easier Challenge 11 fight onto Challenge 12.
+            localPlayer.PlayerData.Level = 79;
+            ppcState.ArenaLevel = eliteChal.ArenaLv;
+            ppcState.ArenaChallengeId = eliteMidChal.ChallengeId;
+            ppcState.ArenaContributeScore = 0;
+            ppcState.ArenaProtectedScore = 0;
+            ppcState.ArenaCleanLevel = eliteChal.ArenaLv;
+            ppcState.ArenaCleanContributeScore = 0;
+            ppcState.ArenaCleanProtectedScore = 0;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaTaintedActivityNo = 0;
+            ppcState.ArenaJoined = true;
+            ppcState.ArenaJoinActivity = currentArenaActivity;
+            ppcState.ArenaPoint = 0;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            ppcState.ArenaStageMaxPoints.Clear();
+            ppcState.ArenaDistributeMaxPoints.Clear();
+            ppcState.ArenaAreaStageBestRecords?.Clear();
+            ppcState.ArenaAreaLineups?.Clear();
+            int midFightAreaId = eliteLowAreas[0];
+            var midFightAreaStage = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.fuben.arena.AreaStageTable>().Single(a => a.Id == midFightAreaId);
+            uint midFightStageId = checked((uint)midFightAreaStage.StageId[0]);
+            PreFightRequest midFightReq = new()
+            {
+                PreFightData = new PreFightRequest.PreFightRequestPreFightData
+                {
+                    ChallengeCount = 1, StageId = midFightStageId, SelectAreaId = midFightAreaId,
+                    ArenaSelectIndex = 0, CardIds = [harness.Session.character.Characters[0].Id, 0u, 0u], RobotIds = []
+                }
+            };
+            PreFightResponse midFightRsp = new() { FightData = new() };
+            AssertEqual(true, ArenaModule.ApplyPreFight(harness.Session, midFightReq.PreFightData, midFightRsp, out int hydratedChal, out int hydratedAct),
+                "Challenge 11 PreFight hydrates successfully");
+            AssertEqual(eliteMidChal.ChallengeId, hydratedChal, "hydrated PreFight records Challenge 11");
+            harness.Session.fight = new Fight(midFightReq, 1, arenaChallengeId: hydratedChal, arenaActivityNo: hydratedAct);
+            localPlayer.PlayerData.Level = 120;
+            ArenaModule.OnPlayerLevelChanged(harness.Session);
+            AssertEqual(eliteMidChal.ChallengeId, ppcState.ArenaChallengeId, "OnPlayerLevelChanged defers bracket upgrade while Arena fight is active");
+            // Even if ChallengeId were forced to 12 while the Challenge 11 Fight is active, RecordFightResult rejects mismatched bracket.
+            ppcState.ArenaChallengeId = eliteChal.ChallengeId;
+            ArenaResult? smuggledRes = ArenaModule.RecordFightResult(harness.Session, new FightSettleResult
+            {
+                StageId = midFightStageId, IsWin = true, StartFrame = 0, SettleFrame = 200,
+                TotalDamage = 5_000_000, DeathTotalEnemy = 10, StringToIntRecord = new Dictionary<string, int> { ["NpcGroup"] = 5 }
+            });
+            AssertEqual(true, smuggledRes is null, "RecordFightResult rejects settlement when hydrated Fight ChallengeId mismatches current ChallengeId");
+            AssertEqual(0, ppcState.ArenaPoint, "rejected mismatched fight records 0 points");
+            harness.Session.fight = null;
+
+            // 5k-2: Downward /level command is blocked while P2P is active, and scored downward migration (Challenge 12 -> 11) is rejected.
+            bool downwardLevelBlocked = false;
+            try { new AscNet.GameServer.Commands.LevelCommand(harness.Session, ["70"]).Execute(); }
+            catch (CommandMessageCallbackException) { downwardLevelBlocked = true; }
+            AssertEqual(true, downwardLevelBlocked, "lowering Commandant level is blocked while P2P is active");
+            ppcState.ArenaChallengeId = eliteChal.ChallengeId;
+            ppcState.ArenaAreaMaxPoints[midFightAreaId] = 15_000_000;
+            ppcState.ArenaPoint = 15_000_000;
+            localPlayer.PlayerData.Level = 70;
+            (_, NotifyArenaActivity noDownwardMig) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteChal.ChallengeId, noDownwardMig.ChallengeId, "scored Challenge 12 player does not migrate downward into Challenge 11");
+            localPlayer.PlayerData.Level = 120;
+
+            // 5k-3: Offline Hero -> /level 50 -> P2P on -> /level 120 cannot smurf down to clean Elite,
+            //       and offline Hero -> /level 50 -> /warzone reset still preserves Hero clean snapshot.
+            ppcState.ArenaLevel = heroChal.ArenaLv;
+            ppcState.ArenaChallengeId = heroChal.ChallengeId;
+            ppcState.ArenaContributeScore = 60;
+            ppcState.ArenaProtectedScore = 1;
+            ppcState.ArenaCleanLevel = heroChal.ArenaLv;
+            ppcState.ArenaCleanContributeScore = 60;
+            ppcState.ArenaCleanProtectedScore = 1;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaTaintedActivityNo = 0;
+            ppcState.ArenaPoint = 0;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            localPlayer.PlayerData.Level = 50;
+            (_, NotifyArenaActivity forcedLow) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteChal.ArenaLv, forcedLow.ArenaLevel, "Lv 50 Hero safely falls back to Lv 50 Elite without crashing");
+            localPlayer.PlayerData.Level = 120;
+            ArenaModule.OnPlayerLevelChanged(harness.Session);
+            AssertEqual(heroChal.ArenaLv, ppcState.ArenaLevel, "raising level back to Lv 120 restores earned Hero instead of smurfing Elite");
+            AssertEqual(60, ppcState.ArenaContributeScore, "restored Hero preserves earned ContributeScore");
+
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "0");
+            localPlayer.PlayerData.Level = 50;
+            try { ArenaModule.ResetFromCommand(harness.Session); } catch (CommandMessageCallbackException) { }
+            AssertEqual(heroChal.ArenaLv, ppcState.ArenaCleanLevel, "offline /warzone reset at temporary Lv 50 still snapshots clean Hero");
+            localPlayer.PlayerData.Level = 120;
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            (_, NotifyArenaActivity restoredFromLowReset) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(heroChal.ArenaLv, restoredFromLowReset.ArenaLevel, "returning to P2P at Lv 120 restores Hero after offline Lv 50 reset");
+            AssertEqual(false, ppcState.ArenaCleanTierSuspended, "restoring Hero clears ArenaCleanTierSuspended");
+
+            // Offline Hero -> /warzone reset -> /level 50 -> P2P login at Lv 50 -> /level 120 still restores Hero (never smurfs Elite).
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "0");
+            ppcState.ArenaLevel = heroChal.ArenaLv;
+            ppcState.ArenaChallengeId = heroChal.ChallengeId;
+            ppcState.ArenaContributeScore = 50;
+            ppcState.ArenaProtectedScore = 1;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaCleanTierSuspended = false;
+            try { ArenaModule.ResetFromCommand(harness.Session); } catch (CommandMessageCallbackException) { }
+            localPlayer.PlayerData.Level = 50;
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            (_, NotifyArenaActivity suspendedAtLv50) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteChal.ArenaLv, suspendedAtLv50.ArenaLevel, "P2P login at Lv 50 after offline Hero reset safely runs Lv 50 Elite");
+            AssertEqual(true, ppcState.ArenaCleanTierSuspended, "P2P login at Lv 50 marks suspended clean Hero tier");
+            AssertEqual(heroChal.ArenaLv, ppcState.ArenaCleanLevel, "P2P login at Lv 50 preserves suspended Hero clean snapshot");
+            localPlayer.PlayerData.Level = 120;
+            ArenaModule.OnPlayerLevelChanged(harness.Session);
+            AssertEqual(heroChal.ArenaLv, ppcState.ArenaLevel, "leveling back to Lv 120 restores suspended Hero after offline reset+level-down");
+            AssertEqual(50, ppcState.ArenaContributeScore, "restored suspended Hero keeps earned ContributeScore");
+            AssertEqual(false, ppcState.ArenaCleanTierSuspended, "ArenaCleanTierSuspended clears once Hero is restored");
+
+            // Pre-patch legitimately demoted Hero (stale ArenaCleanLevel=Legend, ArenaCleanTierSuspended=false) must NOT free-promote or lose score.
+            ppcState.ArenaActivityNo = currentArenaActivity;
+            ppcState.ArenaLevel = heroChal.ArenaLv;
+            ppcState.ArenaChallengeId = heroChal.ChallengeId;
+            ppcState.ArenaContributeScore = 40;
+            ppcState.ArenaCleanLevel = legendChal.ArenaLv;
+            ppcState.ArenaCleanContributeScore = ArenaModule.MinimumReachableContributeScore(legendChal.ArenaLv);
+            ppcState.ArenaCleanTierSuspended = false;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaTaintedActivityNo = 0;
+            ppcState.ArenaJoined = true;
+            ppcState.ArenaJoinActivity = currentArenaActivity;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            ppcState.ArenaAreaMaxPoints[midFightAreaId] = 10_000_000;
+            ppcState.ArenaPoint = 10_000_000;
+            (_, NotifyArenaActivity prePatchDemotedAct) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(heroChal.ArenaLv, prePatchDemotedAct.ArenaLevel, "pre-patch legitimately demoted Hero is not free-promoted by stale ArenaCleanLevel");
+            AssertEqual(10_000_000, ppcState.ArenaPoint, "pre-patch legitimately demoted Hero keeps its active cycle score");
+
+            // 5k-4: Mid-cycle bracket migration and tier restoration do NOT reset claimed War Zone tasks and carry over positional claims.
+            ppcState.ArenaLevel = eliteChal.ArenaLv;
+            ppcState.ArenaChallengeId = eliteLowChal.ChallengeId;
+            ppcState.ArenaContributeScore = 0;
+            ppcState.ArenaProtectedScore = 0;
+            ppcState.ArenaCleanLevel = eliteChal.ArenaLv;
+            ppcState.ArenaCleanContributeScore = 0;
+            ppcState.ArenaCleanProtectedScore = 0;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaPoint = 0;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            ppcState.ArenaStageMaxPoints.Clear();
+            ppcState.ArenaDistributeMaxPoints.Clear();
+            ppcState.ArenaAreaStageBestRecords?.Clear();
+            ppcState.ArenaAreaLineups?.Clear();
+            localPlayer.MissionProgress ??= new AscNet.Common.Database.MissionProgressState();
+            int sharedTaskId = eliteLowChal.TaskId[2]; // 3865
+            int oldTierTaskId = eliteLowChal.TaskId[4]; // 3868
+            int newTierTaskId = eliteChal.TaskId[4]; // 3904
+            localPlayer.MissionProgress.ClaimedTaskIds.Add(sharedTaskId);
+            localPlayer.MissionProgress.ClaimedTaskIds.Add(oldTierTaskId);
+            localPlayer.MissionProgress.ClaimedTaskIds.Remove(newTierTaskId);
+            (_, NotifyArenaActivity migratedTasksAct) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteChal.ChallengeId, migratedTasksAct.ChallengeId, "Elite Challenge 10 aligns to Challenge 12 for Lv 120");
+            AssertEqual(true, localPlayer.MissionProgress.ClaimedTaskIds.Contains(sharedTaskId), "mid-cycle bracket alignment preserves claimed shared War Zone task");
+            AssertEqual(true, localPlayer.MissionProgress.ClaimedTaskIds.Contains(newTierTaskId), "mid-cycle bracket alignment carries over claimed positional score task to prevent double-claim");
+
+            // 5k-5: Ignore==1 ChallengeArea rows (Backup Ch 2/3, Recon Ch 6, Vanguard Ch 9) are never entered by SyncChallengeBracketForPlayerLevel.
+            var allTableChallenges = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.fuben.arena.ChallengeAreaTable>();
+            var backupLow = allTableChallenges.Single(c => c.ArenaLv == 1 && 1 >= c.MinLv && 1 <= c.MaxLv);     // Ch 1 (Ignore=0)
+            var vanguardLow = allTableChallenges.Single(c => c.ArenaLv == 3 && 1 >= c.MinLv && 1 <= c.MaxLv);   // Ch 7 (Ignore=0)
+            ppcState.ArenaLevel = vanguardLow.ArenaLv;
+            ppcState.ArenaChallengeId = vanguardLow.ChallengeId;
+            ppcState.ArenaCleanLevel = vanguardLow.ArenaLv;
+            ppcState.ArenaPoint = 0;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            localPlayer.PlayerData.Level = 120;
+            (_, NotifyArenaActivity noIgnoreUnscored) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteChal.ChallengeId, noIgnoreUnscored.ChallengeId, "unscored Vanguard Lv 1-54 leveling to Lv 120 aligns to non-ignored Elite Ch 12 instead of Ignore=1 Ch 9");
+
+            ppcState.ArenaLevel = backupLow.ArenaLv;
+            ppcState.ArenaChallengeId = backupLow.ChallengeId;
+            ppcState.ArenaCleanLevel = backupLow.ArenaLv;
+            ppcState.ArenaJoined = true;
+            ppcState.ArenaJoinActivity = currentArenaActivity;
+            ppcState.ArenaAreaMaxPoints[midFightAreaId] = 1_000_000;
+            ppcState.ArenaPoint = 1_000_000;
+            localPlayer.PlayerData.Level = 55;
+            (_, NotifyArenaActivity noIgnoreScored) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(backupLow.ChallengeId, noIgnoreScored.ChallengeId, "scored Backup Lv 1-54 leveling to Lv 55 never migrates into Ignore=1 Ch 2");
+            localPlayer.PlayerData.Level = 120;
+
             P2PBridge.SetConnectedForTests(false);
         }
         finally
@@ -1706,6 +2321,7 @@ internal partial class Program
                 .First();
             localPlayer.SimulatedBattlefield.ArenaChallengeId = challenge.ChallengeId;
             localPlayer.SimulatedBattlefield.ArenaLevel = challenge.ArenaLv;
+            localPlayer.SimulatedBattlefield.ArenaContributeScore = ArenaModule.MinimumReachableContributeScore(challenge.ArenaLv);
             localPlayer.SimulatedBattlefield.ArenaJoined = true;
             localPlayer.SimulatedBattlefield.ArenaJoinActivity = liveActivityNo;
             localPlayer.SimulatedBattlefield.ArenaPoint = 555_000;
@@ -2427,7 +3043,9 @@ internal partial class Program
             var savedHost = AscNet.Common.Database.Guild.FindById(hostSourceGuildId)!;
             AssertEqual(1, savedHost.P2PInvites.Count, "host guild persisted P2PInvite");
             AssertEqual(eligiblePeer, savedHost.P2PInvites[0].PeerId, "host guild P2PInvite peerId");
-            AssertEqual(true, P2PBridge.TryDequeueOutboundCommandForTests(out string invCmd) && invCmd.Contains("\"send_guild_invite\"", StringComparison.Ordinal),
+            List<string> invCmds = [];
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out string queuedCmd)) invCmds.Add(queuedCmd);
+            AssertEqual(true, invCmds.Any(c => c.Contains("\"send_guild_invite\"", StringComparison.Ordinal)),
                 "send_guild_invite command queued");
 
             InvokeRegisteredRequestHandler("GuildRecruitRecommendRequest", harness.Session, 80_003,
@@ -2708,6 +3326,527 @@ internal partial class Program
             localPlayer.Social.Applications.Remove(1300000801u);
             GuildModule.InvalidateMembershipCache(uid);
             P2PBridge.ResetForTests();
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", origP2PEnv);
+            client.DropDatabase(testDbName);
+        }
+    }
+
+    private static void ValidateP2PGuildSyncAndDormFixes(
+        LoopbackSessionHarness harness,
+        AscNet.Common.Database.Player localPlayer,
+        string verifiedGmNodeId)
+    {
+        string? origP2PEnv = Environment.GetEnvironmentVariable("ASCNET_P2P_ENABLED");
+        var origGuildCollection = AscNet.Common.Database.Guild.collection;
+        var origPlayerCollection = AscNet.Common.Database.Player.collection;
+        var origInventoryCollection = AscNet.Common.Database.Inventory.collection;
+        var origCharacterCollection = AscNet.Common.Database.Character.collection;
+        var origStageCollection = AscNet.Common.Database.Stage.collection;
+        var origHandlers = new Dictionary<string, AscNet.GameServer.RequestPacketHandlerDelegate>(AscNet.GameServer.PacketFactory.ReqHandlers);
+        var origSessions = AscNet.GameServer.Server.Instance.Sessions;
+        var origGuildState = localPlayer.GuildState;
+        long origLevel = localPlayer.PlayerData.Level;
+        long uid = localPlayer.PlayerData.Id;
+        string sessionKey = $"p2p-guild-fixes-{Guid.NewGuid():N}";
+        string testDbName = $"asc_net_test_p2p_guild_fixes_{Guid.NewGuid():N}";
+        var client = origGuildCollection.Database.Client;
+        var testDb = client.GetDatabase(testDbName);
+        AscNet.Common.Database.Guild.collection = testDb.GetCollection<AscNet.Common.Database.Guild>("guilds");
+        AscNet.Common.Database.Player.collection = testDb.GetCollection<AscNet.Common.Database.Player>("players");
+        AscNet.Common.Database.Inventory.collection = testDb.GetCollection<AscNet.Common.Database.Inventory>("inventories");
+        AscNet.Common.Database.Character.collection = testDb.GetCollection<AscNet.Common.Database.Character>("characters");
+        AscNet.Common.Database.Stage.collection = testDb.GetCollection<AscNet.Common.Database.Stage>("stages");
+        AscNet.GameServer.PacketFactory.LoadPacketHandlers();
+
+        static List<string> TakeCommands()
+        {
+            List<string> taken = [];
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out string line)) taken.Add(line);
+            return taken;
+        }
+        static List<(string Name, byte[] Body)> DrainNamedPushes(LoopbackSessionHarness h)
+        {
+            List<(string Name, byte[] Body)> result = [];
+            long quietSince = Environment.TickCount64;
+            while (Environment.TickCount64 - quietSince < 60)
+            {
+                if (h.TryReadAvailablePacket("drain guild p2p push", out Packet? pkt) && pkt is not null)
+                {
+                    quietSince = Environment.TickCount64;
+                    if (pkt.Type == Packet.ContentType.Push)
+                    {
+                        Packet.Push push = MessagePack.MessagePackSerializer.Deserialize<Packet.Push>(pkt.Content);
+                        result.Add((push.Name ?? string.Empty, push.Content ?? []));
+                    }
+                }
+                else
+                {
+                    Thread.Sleep(5);
+                }
+            }
+            return result;
+        }
+
+        try
+        {
+            P2PBridge.ResetForTests();
+            P2PBridge.SetVerifiedGmNodeIdsForTests([verifiedGmNodeId]);
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            string localNode = new('f', 64);
+            const uint localSynthUid = 1200000900u;
+            P2PBridge.HandleEventLine($$"""{"event":"ready","node_id":"{{localNode}}","synthetic_uid":{{localSynthUid}}}""");
+            P2PBridge.SetConnectedForTests(true);
+            origSessions[sessionKey] = harness.Session;
+            localPlayer.GuildState = new();
+            localPlayer.PlayerData.Level = 120;
+            AscNet.Common.Database.Player.collection.InsertOne(localPlayer);
+            AscNet.Common.Database.Inventory.collection.InsertOne(harness.Session.inventory);
+            AscNet.Common.Database.Character.collection.InsertOne(harness.Session.character);
+            AscNet.Common.Database.Stage.collection.InsertOne(harness.Session.stage);
+            AscNet.Common.Database.Guild.EnsureIndexes();
+            GuildModule.InvalidateMembershipCache(uid);
+            DrainNamedPushes(harness);
+
+            // 1. Local active guild named "Infiniteloop" MUST NOT block accepting a P2P shadow guild with the same name.
+            const long otherLocalUid = 999_001L;
+            var localOtherGuild = new AscNet.Common.Database.Guild
+            {
+                Id = 10_000_001u,
+                Name = "Infiniteloop",
+                LeaderId = otherLocalUid,
+                Level = 2,
+                Option = 1,
+                MinLevel = 1,
+                Active = true,
+                Version = 1,
+                TalentPointFromBuild = 4000,
+                MemberIds = [otherLocalUid],
+                Members = new() { [otherLocalUid] = new() { Rank = 1, JoinedAt = 1_700_000_000 } }
+            };
+            AscNet.Common.Database.Guild.collection.InsertOne(localOtherGuild);
+
+            const uint remoteFedId = 75_555_111u;
+            const uint remoteSrcId = 10_000_000u;
+            string remoteKey = $"{verifiedGmNodeId}:{remoteSrcId}";
+            const uint hostUid = 1300000901u;
+            const long newsTime = 1_700_001_000L;
+
+            P2PBridge.HandleEventLine($$"""{"event":"guild_invite","from_peer":"{{verifiedGmNodeId}}","from_uid":{{hostUid}},"summary":{"guild_key":"{{remoteKey}}","host_peer_id":"{{verifiedGmNodeId}}","guild_id":{{remoteFedId}},"source_guild_id":{{remoteSrcId}},"name":"Infiniteloop","icon_id":1,"level":3,"option":2,"min_level":1,"member_count":1,"max_members":40,"contribute_in_7_days":900,"leader_name":"reiserFS","created_at":1700000000,"active":true},"inviter":{"name":"reiserFS","level":120,"guild_name":"Infiniteloop"} }""");
+            DrainNamedPushes(harness);
+
+            // Inbound invite survives server restart persistence.
+            P2PBridge.RestartOutboundAppliesForTests();
+            AssertEqual(true, P2PBridge.HasInboundGuildInvite(DateTimeOffset.UtcNow.ToUnixTimeSeconds()), "inbound guild invite survives restart");
+
+            // Accept invite: ProcessInboundBatch claims guild_apply_ack once, joins despite local name collision, seeds News + ChatHistory, joins guild with bootstrap_peers, and publishes member stats.
+            TakeCommands();
+            using var ackCts = new CancellationTokenSource();
+            Task watcher = Task.Run(async () =>
+            {
+                while (!ackCts.IsCancellationRequested)
+                {
+                    if (P2PBridge.TryDequeueOutboundCommandForTests(out string cmd))
+                    {
+                        var j = Newtonsoft.Json.Linq.JObject.Parse(cmd);
+                        if (j.Value<string>("op") == "send_guild_invite_ack" && j.Value<bool>("accepted"))
+                        {
+                            var deliveries = new Newtonsoft.Json.Linq.JArray
+                            {
+                                new Newtonsoft.Json.Linq.JObject
+                                {
+                                    ["id"] = 9,
+                                    ["payload"] = Newtonsoft.Json.Linq.JObject.Parse($$"""{"event":"guild_member_left","from_peer":"{{verifiedGmNodeId}}","from_uid":{{hostUid}},"guild_key":"unrelated:1"}""")
+                                },
+                                new Newtonsoft.Json.Linq.JObject
+                                {
+                                    ["id"] = 10,
+                                    ["payload"] = Newtonsoft.Json.Linq.JObject.Parse($$"""
+                                    {
+                                        "event":"guild_apply_ack",
+                                        "from_peer":"{{verifiedGmNodeId}}",
+                                        "guild_key":"{{remoteKey}}",
+                                        "approved":true,
+                                        "snapshot":{
+                                            "summary":{
+                                                "guild_key":"{{remoteKey}}",
+                                                "host_peer_id":"{{verifiedGmNodeId}}",
+                                                "guild_id":{{remoteFedId}},
+                                                "source_guild_id":{{remoteSrcId}},
+                                                "name":"Infiniteloop",
+                                                "icon_id":1,
+                                                "level":3,
+                                                "declaration":"Initial Dec",
+                                                "notice":"Initial Notice",
+                                                "option":2,
+                                                "min_level":1,
+                                                "member_count":2,
+                                                "max_members":40,
+                                                "contribute_in_7_days":950,
+                                                "talent_point_from_build":8000,
+                                                "build":120,
+                                                "gift_contribute":400,
+                                                "contribute_left":300,
+                                                "dorm_theme_id":2,
+                                                "dorm_themes":[1,2],
+                                                "leader_name":"reiserFS",
+                                                "created_at":1700000000,
+                                                "active":true
+                                            },
+                                            "members":[
+                                                {"peer_id":"{{verifiedGmNodeId}}","uid":{{hostUid}},"rank":1,"joined_at":1700000000,"contribute_in_7_days":700,"contribute_act":450,"contribute_history":1200,"popularity":33,"last_login_time":1700001000,"online_flag":1,"profile":{"name":"reiserFS","level":120,"head_portrait_id":9000001} },
+                                                {"peer_id":"{{localNode}}","uid":{{localSynthUid}},"rank":4,"joined_at":1700001000,"profile":{"name":"LocalTest","level":120} }
+                                            ],
+                                            "news":[
+                                                {"id":1,"msg_id":1001,"time":1700000000,"params":["reiserFS"]},
+                                                {"id":2,"msg_id":1013,"time":{{newsTime}},"params":["LocalTest"]}
+                                            ]
+                                        }
+                                    }
+                                    """)
+                                }
+                            };
+                            long cursor = 0;
+                            List<long> acked = P2PBridge.ProcessInboundBatch(deliveries, ref cursor);
+                            // Delivery 10 (waiter) is claimed without MembershipLock; delivery 9 is deferred cleanly while MembershipLock is held!
+                            AssertEqual(true, acked.Contains(10L), "ProcessInboundBatch acks claimed guild_apply_ack under MembershipLock");
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        await Task.Delay(5, ackCts.Token).ConfigureAwait(false);
+                    }
+                }
+            }, ackCts.Token);
+            try
+            {
+                lock (GuildModule.MembershipLock)
+                {
+                    InvokeRegisteredRequestHandler("GuildAckRecruitRequest", harness.Session, 81_001,
+                        new GuildAckRecruitRequest { GuildId = (int)remoteFedId, IsAgree = true });
+                }
+            }
+            finally
+            {
+                ackCts.Cancel();
+                try { watcher.Wait(500); } catch { }
+            }
+            var acceptRsp = ReadResponsePayload<GuildAckRecruitResponse>(
+                harness, 81_001, nameof(GuildAckRecruitResponse), "invite accept with same-name local guild", maxPacketsToRead: 8);
+            AssertEqual(0, acceptRsp.Code, "shadow guild joins despite same-name local guild");
+            List<string> postJoinCmds = TakeCommands();
+            AssertEqual(false, postJoinCmds.Any(c => c.Contains("\"send_guild_leave\"", StringComparison.Ordinal)), "no accidental send_guild_leave on shadow join");
+            AssertEqual(true, postJoinCmds.Any(c => c.Contains("\"join_guild\"", StringComparison.Ordinal) && c.Contains(verifiedGmNodeId, StringComparison.Ordinal)), "join_guild includes host bootstrap peer");
+            AssertEqual(true, postJoinCmds.Any(c => c.Contains("\"publish_guild_member_stats\"", StringComparison.Ordinal)), "shadow publishes initial member stats on join");
+
+            // Verify seeded News, ChatHistory, Dorm Theme, and Hall of Honor stats on shadow guild.
+            var shadow = GuildModule.FindMembership(uid)!;
+            AssertEqual(remoteFedId, shadow.Id, "shadow guild active");
+            AssertEqual(2, GuildDormModule.Theme(shadow, 1).Id, "shadow guild synced host DormThemeId=2");
+            Newtonsoft.Json.Linq.JObject newsRsp = GuildRpc(harness, "GuildListNewsRequest", new GuildListNewsRequest { NewsType = 3, PageNo = 1 });
+            AssertEqual(2, (newsRsp["News"] as Newtonsoft.Json.Linq.JArray)?.Count ?? 0, "shadow GuildListNewsRequest shows synced host news");
+            Newtonsoft.Json.Linq.JObject chatRsp = GuildRpc(harness, "GuildListChatRequest", new Dictionary<string, object>());
+            var seededChats = (chatRsp["ChatList"] as Newtonsoft.Json.Linq.JArray)?.Select(c => Newtonsoft.Json.Linq.JObject.Parse(c?.ToString() ?? "{}")).ToList() ?? [];
+            AssertEqual(true, seededChats.Any(c => c.Value<int>("MsgType") == (int)ChatMsgType.System && (c.Value<string>("Content") ?? "").Contains("has joined the Command Bureau")),
+                "shadow ChatHistory seeded with join system message");
+
+            // System chat spoofing from non-host peer rejected; duplicate host system chat deduped.
+            P2PBridge.HandleEventLine($$"""{"event":"guild_chat","guild_key":"{{remoteKey}}","from_peer":"spoofPeer","from_uid":1300000999,"guild_rank_level":1,"msg":{"msg_type":{{(int)ChatMsgType.System}},"content":"Spoofed system notice","nick_name":"","create_time":1700001050} }""");
+            P2PBridge.HandleEventLine($$"""{"event":"guild_chat","guild_key":"{{remoteKey}}","from_peer":"{{verifiedGmNodeId}}","from_uid":{{hostUid}},"guild_rank_level":1,"msg":{"msg_type":{{(int)ChatMsgType.System}},"content":"LocalTest has joined the Command Bureau","nick_name":"","create_time":{{newsTime}}} }""");
+            Newtonsoft.Json.Linq.JObject chatAfterSpoof = GuildRpc(harness, "GuildListChatRequest", new Dictionary<string, object>());
+            var chatsAfter = (chatAfterSpoof["ChatList"] as Newtonsoft.Json.Linq.JArray)?.Select(c => Newtonsoft.Json.Linq.JObject.Parse(c?.ToString() ?? "{}")).ToList() ?? [];
+            AssertEqual(false, chatsAfter.Any(c => c.Value<string>("Content") == "Spoofed system notice"), "non-host system guild chat rejected");
+            AssertEqual(1, chatsAfter.Count(c => c.Value<string>("Content") == "LocalTest has joined the Command Bureau"), "duplicate host system join message deduped");
+
+            // Hall of Honor & Member List on shadow reflect remote leader's ContributeAct, ContributeIn7Days, ContributeHistory, Popularity, OnlineFlag.
+            Newtonsoft.Json.Linq.JObject memberRsp = GuildRpc(harness, nameof(GuildMemberDetailRequest), new GuildMemberDetailRequest { GuildId = 0 });
+            var leaderRow = (memberRsp["MembersData"] as Newtonsoft.Json.Linq.JArray)?.FirstOrDefault(m => m?["Id"]?.ToObject<uint>() == hostUid);
+            AssertEqual(450, leaderRow?["ContributeAct"]?.ToObject<int>() ?? -1, "shadow Hall of Honor shows host ContributeAct");
+            AssertEqual(700, leaderRow?["ContributeIn7Days"]?.ToObject<int>() ?? -1, "shadow roster shows host ContributeIn7Days");
+            AssertEqual(1200, leaderRow?["ContributeHistory"]?.ToObject<int>() ?? -1, "shadow roster shows host ContributeHistory");
+            AssertEqual(33, leaderRow?["Popularity"]?.ToObject<int>() ?? -1, "shadow roster shows host Popularity");
+            AssertEqual(1, leaderRow?["OnlineFlag"]?.ToObject<int>() ?? -1, "shadow roster shows host OnlineFlag");
+
+            // GuildListRankRequest merges shadow + local + third remote guild across Orders 1/2/3.
+            string thirdPeer = new('d', 64);
+            const uint thirdFedId = 76_111_222u;
+            P2PBridge.HandleEventLine($$"""{"event":"guild_announce","from_peer":"{{thirdPeer}}","summary":{"guild_key":"{{thirdPeer}}:10000099","host_peer_id":"{{thirdPeer}}","guild_id":{{thirdFedId}},"source_guild_id":10000099,"name":"TopRemote","icon_id":1,"level":5,"option":1,"min_level":1,"member_count":12,"max_members":40,"contribute_in_7_days":5000,"talent_point_from_build":20000,"leader_name":"TopLead","created_at":1700000000,"active":true} }""");
+            Newtonsoft.Json.Linq.JObject rank1 = GuildRpc(harness, "GuildListRankRequest", new GuildListRankRequest { Order = 1 });
+            var rank1List = rank1["RankList"] as Newtonsoft.Json.Linq.JArray;
+            AssertEqual(3, rank1List?.Count ?? 0, "GuildListRankRequest Order 1 merges remote + shadow + local guilds without duplicate");
+            AssertEqual(thirdFedId, rank1List?[0]?["GuildId"]?.ToObject<uint>() ?? 0u, "Order 1 ranks highest 7-day contribution remote guild first");
+            AssertEqual(12, rank1List?[0]?["MemberCount"]?.ToObject<int>() ?? 0, "Order 1 preserves remote MemberCount");
+            AssertEqual(2, rank1List?[1]?["MemberCount"]?.ToObject<int>() ?? 0, "Order 1 uses TotalRegularMemberCount for shadow guild");
+            Newtonsoft.Json.Linq.JObject rank2 = GuildRpc(harness, "GuildListRankRequest", new GuildListRankRequest { Order = 2 });
+            AssertEqual(thirdFedId, (rank2["RankList"] as Newtonsoft.Json.Linq.JArray)?[0]?["GuildId"]?.ToObject<uint>() ?? 0u, "Order 2 ranks highest level remote guild first");
+            Newtonsoft.Json.Linq.JObject rank3 = GuildRpc(harness, "GuildListRankRequest", new GuildListRankRequest { Order = 3 });
+            AssertEqual(thirdFedId, (rank3["RankList"] as Newtonsoft.Json.Linq.JArray)?[0]?["GuildId"]?.ToObject<uint>() ?? 0u, "Order 3 ranks highest glory remote guild first");
+
+            // Unjoined remote guild MemberDetailRequest succeeds instead of 20063026.
+            P2PBridge.HandleEventLine($$"""{"event":"peer_profile","peer_id":"{{thirdPeer}}","uid":1300000950,"online":true,"profile":{"name":"TopLead","level":120} }""");
+            Newtonsoft.Json.Linq.JObject unjoinedMembers = GuildRpc(harness, nameof(GuildMemberDetailRequest), new GuildMemberDetailRequest { GuildId = (int)thirdFedId });
+            AssertEqual(0, unjoinedMembers.Value<int>("Code"), "GuildMemberDetailRequest succeeds for unjoined remote guild");
+            AssertEqual(1, (unjoinedMembers["MembersData"] as Newtonsoft.Json.Linq.JArray)?.Count ?? 0, "unjoined remote guild returns host leader entry");
+
+            // Shadow live state sync: Declaration, Notice, RankNames, invalid DormThemeId guard, and new News update & push NotifyGuildData + NotifyRankName + live NotifyChatMessage.
+            DrainNamedPushes(harness);
+            P2PBridge.HandleEventLine($$"""
+            {
+                "event":"guild_state_sync",
+                "from_peer":"{{verifiedGmNodeId}}",
+                "snapshot":{
+                    "summary":{
+                        "guild_key":"{{remoteKey}}",
+                        "host_peer_id":"{{verifiedGmNodeId}}",
+                        "guild_id":{{remoteFedId}},
+                        "source_guild_id":{{remoteSrcId}},
+                        "name":"Infiniteloop",
+                        "icon_id":1,
+                        "level":3,
+                        "declaration":"Updated Dec",
+                        "notice":"Updated Notice",
+                        "rank_names":"[{\"Id\":1,\"Name\":\"Boss\"}]",
+                        "option":2,
+                        "min_level":1,
+                        "member_count":3,
+                        "max_members":40,
+                        "contribute_in_7_days":1100,
+                        "dorm_theme_id":999999,
+                        "leader_name":"reiserFS",
+                        "created_at":1700000000,
+                        "active":true
+                    },
+                    "members":[
+                        {"peer_id":"{{verifiedGmNodeId}}","uid":{{hostUid}},"rank":1,"joined_at":1700000000,"contribute_in_7_days":700,"contribute_act":600,"contribute_history":1500,"popularity":40,"online_flag":1,"profile":{"name":"reiserFS","level":120} },
+                        {"peer_id":"{{localNode}}","uid":{{localSynthUid}},"rank":4,"joined_at":1700001000,"profile":{"name":"LocalTest","level":120} },
+                        {"peer_id":"{{thirdPeer}}","uid":1300000950,"rank":4,"joined_at":1700001500,"online_flag":1,"profile":{"name":"PeerB","level":90} }
+                    ],
+                    "news":[
+                        {"id":1,"msg_id":1001,"time":1700000000,"params":["reiserFS"]},
+                        {"id":2,"msg_id":1013,"time":{{newsTime}},"params":["LocalTest"]},
+                        {"id":3,"msg_id":1002,"time":1700002000,"params":["4"]}
+                    ]
+                }
+            }
+            """);
+            List<(string Name, byte[] Body)> syncPushes = DrainNamedPushes(harness);
+            AssertEqual(true, syncPushes.Any(p => p.Name == nameof(NotifyGuildData)), "Declaration/Notice/Member sync pushes NotifyGuildData");
+            AssertEqual(true, syncPushes.Any(p => p.Name == nameof(NotifyRankName)), "RankNames sync pushes NotifyRankName");
+            AssertEqual(true, syncPushes.Any(p => p.Name == nameof(NotifyChatMessage) && MessagePack.MessagePackSerializer.Deserialize<NotifyChatMessage>(p.Body).Content?.Contains("upgraded to Lv.4") == true),
+                "shadow state sync broadcasts live NotifyChatMessage for newly synced news");
+            var updatedShadow = GuildModule.FindMembership(uid)!;
+            AssertEqual("Updated Dec", updatedShadow.Declaration, "shadow Declaration synced live");
+            AssertEqual("Updated Notice", updatedShadow.Notice, "shadow Notice synced live");
+            AssertEqual(2, GuildDormModule.Theme(updatedShadow, 1).Id, "invalid remote DormThemeId=999999 ignored without corrupting persisted theme");
+
+            // Untrusted hostile snapshot fields: level=99 clamped to MaxGuildLevel (10), news.id=long.MaxValue does not overflow NextSocialSequence, malformed rank_names sanitized, last_login_time clamped to uint.MaxValue, 131 valid DormBgms preserved.
+            string allBgmsJson = string.Join(",", AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.guilddorm.GuildDormBgmTable>().Select(b => b.Id));
+            DrainNamedPushes(harness);
+            P2PBridge.HandleEventLine($$"""
+            {
+                "event":"guild_state_sync",
+                "from_peer":"{{verifiedGmNodeId}}",
+                "snapshot":{
+                    "summary":{
+                        "guild_key":"{{remoteKey}}",
+                        "host_peer_id":"{{verifiedGmNodeId}}",
+                        "guild_id":{{remoteFedId}},
+                        "source_guild_id":{{remoteSrcId}},
+                        "name":"Infiniteloop",
+                        "icon_id":9999999,
+                        "level":99,
+                        "declaration":"Safe",
+                        "notice":"Safe",
+                        "rank_names":"{not-valid-json",
+                        "option":2,
+                        "min_level":1,
+                        "member_count":3,
+                        "max_members":40,
+                        "dorm_bgms":[{{allBgmsJson}},9999999],
+                        "leader_name":"reiserFS",
+                        "created_at":1700000000,
+                        "active":true
+                    },
+                    "members":[
+                        {"peer_id":"{{verifiedGmNodeId}}","uid":{{hostUid}},"rank":1,"joined_at":1700000000,"last_login_time":{{long.MaxValue}},"online_flag":1,"profile":{"name":"reiserFS","level":120} },
+                        {"peer_id":"{{localNode}}","uid":{{localSynthUid}},"rank":4,"joined_at":1700001000,"profile":{"name":"LocalTest","level":120} },
+                        {"peer_id":"{{thirdPeer}}","uid":1300000950,"rank":4,"joined_at":1700001500,"online_flag":1,"profile":{"name":"PeerB","level":90} }
+                    ],
+                    "news":[
+                        {"id":{{long.MaxValue}},"msg_id":3001,"time":{{long.MaxValue}},"params":[]}
+                    ]
+                }
+            }
+            """);
+            var hardenedShadow = GuildModule.FindMembership(uid)!;
+            int maxGuildLevel = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.guild.GuildLevelTable>().Max(r => r.Level);
+            AssertEqual(maxGuildLevel, hardenedShadow.Level, "untrusted level=99 clamped to authoritative max guild level");
+            AssertEqual(string.Empty, hardenedShadow.RankNames, "malformed RankNames sanitized to empty string");
+            AssertEqual(AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.guilddorm.GuildDormBgmTable>().Count, hardenedShadow.DormBgms.Count,
+                "all valid DormBgms preserved while unknown BGM ID dropped");
+            // Login & Detail & subsequent chat continue working without throwing InvalidOperationException or OverflowException!
+            GuildModule.PrepareLogin(harness.Session);
+            Newtonsoft.Json.Linq.JObject hardenedDetail = GuildRpc(harness, nameof(GuildListDetailRequest), new GuildListDetailRequest { GuildId = 0 });
+            AssertEqual(0, hardenedDetail.Value<int>("Code"), "shadow GuildListDetailRequest succeeds after hostile snapshot");
+            Newtonsoft.Json.Linq.JObject hardenedMembers = GuildRpc(harness, nameof(GuildMemberDetailRequest), new GuildMemberDetailRequest { GuildId = 0 });
+            var clampedLeader = (hardenedMembers["MembersData"] as Newtonsoft.Json.Linq.JArray)?.FirstOrDefault(m => m?["Id"]?.ToObject<uint>() == hostUid);
+            AssertEqual(uint.MaxValue, clampedLeader?["LastLoginTime"]?.ToObject<uint>() ?? 0u, "untrusted long.MaxValue LastLoginTime clamped to uint.MaxValue");
+            P2PBridge.HandleEventLine($$"""{"event":"guild_chat","guild_key":"{{remoteKey}}","from_peer":"{{verifiedGmNodeId}}","from_uid":{{hostUid}},"guild_rank_level":1,"msg":{"msg_type":1,"content":"still works","nick_name":"reiserFS","create_time":1700003000} }""");
+            DrainNamedPushes(harness);
+
+            // Shadow peer rejects local SetBgm / SetTheme mutations.
+            Newtonsoft.Json.Linq.JObject shadowBgmRsp = GuildRpc(harness, nameof(GuildDormSetRoomBgmIdsRequest), new GuildDormSetRoomBgmIdsRequest { RoomId = 1, BgmIds = [1] });
+            AssertEqual(20063338, shadowBgmRsp.Value<int>("Code"), "shadow guild rejects GuildDormSetRoomBgmIdsRequest");
+            Newtonsoft.Json.Linq.JObject shadowThemeRsp = GuildRpc(harness, nameof(GuildDormSetRoomThemeRequest), new GuildDormSetRoomThemeRequest { RoomId = 1, ThemeId = 1 });
+            AssertEqual(20063348, shadowThemeRsp.Value<int>("Code"), "shadow guild rejects GuildDormSetRoomThemeRequest");
+
+            // Peer B leaving via guild_member_left pushes NotifyGuildData to shadow Peer C so member list refreshes.
+            DrainNamedPushes(harness);
+            P2PBridge.HandleEventLine($$"""{"event":"guild_member_left","from_peer":"{{thirdPeer}}","from_uid":1300000950,"guild_key":"{{remoteKey}}"}""");
+            List<(string Name, byte[] Body)> shadowLeavePushes = DrainNamedPushes(harness);
+            AssertEqual(true, shadowLeavePushes.Any(p => p.Name == nameof(NotifyGuildData)), "shadow peer receives NotifyGuildData when another member leaves");
+
+            // Shadow kick push sends Type=6 with Value=0 (NOT localUid) so client does not skip kick exit/toast.
+            DrainNamedPushes(harness);
+            P2PBridge.HandleEventLine($$"""{"event":"guild_member_kicked","from_peer":"{{verifiedGmNodeId}}","guild_key":"{{remoteKey}}"}""");
+            List<(string Name, byte[] Body)> kickShadowPushes = DrainNamedPushes(harness);
+            NotifyGuildEvent? kickEv = kickShadowPushes
+                .Where(p => p.Name == nameof(NotifyGuildEvent))
+                .Select(p => MessagePack.MessagePackSerializer.Deserialize<NotifyGuildEvent>(p.Body))
+                .FirstOrDefault(e => e.Type == 6);
+            AssertEqual(true, kickEv is not null && kickEv.Value == 0u, "shadow kick sends NotifyGuildEvent Type=6 Value=0");
+
+            // 2. Host flow: join news + system chat, GuildMemberStats sync, leave/kick news WITHOUT Type=12 or leader Type=6!
+            var hosted = new AscNet.Common.Database.Guild
+            {
+                Id = 10_000_077u,
+                Name = "HostSyncBureau",
+                LeaderId = uid,
+                Level = 3,
+                Option = 1,
+                MinLevel = 1,
+                Active = true,
+                Version = 1,
+                MemberIds = [uid],
+                Members = new() { [uid] = new() { Rank = 1, JoinedAt = 1_700_000_000, ActiveContribute = 100, TotalContribute = 200 } }
+            };
+            AscNet.Common.Database.Guild.collection.InsertOne(hosted);
+            GuildModule.InvalidateMembershipCache(uid);
+            string hostedKey = $"{localNode}:{hosted.Id}";
+            string remoteMemberPeer = new('c', 64);
+            const uint remoteMemberUid = 1300000977u;
+
+            DrainNamedPushes(harness);
+            TakeCommands();
+            P2PBridge.HandleEventLine($$"""{"event":"guild_apply","from_peer":"{{remoteMemberPeer}}","from_uid":{{remoteMemberUid}},"guild_key":"{{hostedKey}}","profile":{"name":"BetaJoiner","level":100} }""");
+            List<(string Name, byte[] Body)> joinPushes = DrainNamedPushes(harness);
+            List<string> joinCmds = TakeCommands();
+            AssertEqual(true, joinPushes.Any(p => p.Name == nameof(NotifyGuildEvent) && MessagePack.MessagePackSerializer.Deserialize<NotifyGuildEvent>(p.Body).Type == 12),
+                "P2P direct join sends Type=12 once");
+            AssertEqual(true, joinPushes.Any(p => p.Name == nameof(NotifyChatMessage) && MessagePack.MessagePackSerializer.Deserialize<NotifyChatMessage>(p.Body).Content?.Contains("BetaJoiner has joined the Command Bureau") == true),
+                "P2P direct join broadcasts Bureau join system message");
+            AssertEqual(true, joinCmds.Any(c => c.Contains("\"publish_guild_chat\"", StringComparison.Ordinal) && c.Contains($"\"msg_type\":{(int)ChatMsgType.System}", StringComparison.Ordinal)),
+                "P2P direct join publishes Bureau system chat over P2P");
+
+            // Remote member publishes contribution stats -> host updates P2PMembers, RecentContribution, and GuildMemberDetailRequest; rapid second update is throttled.
+            TakeCommands();
+            P2PBridge.HandleEventLine($$"""{"event":"guild_member_stats","from_peer":"{{remoteMemberPeer}}","from_uid":{{remoteMemberUid}},"guild_key":"{{hostedKey}}","stats":{"contribute_in_7_days":350,"contribute_act":220,"contribute_history":900,"popularity":45,"last_login_time":1700005000,"online_flag":1} }""");
+            P2PBridge.HandleEventLine($$"""{"event":"guild_member_stats","from_peer":"{{remoteMemberPeer}}","from_uid":{{remoteMemberUid}},"guild_key":"{{hostedKey}}","stats":{"contribute_in_7_days":999,"contribute_act":999,"contribute_history":999,"popularity":99,"last_login_time":1700005001,"online_flag":1} }""");
+            var hostAfterStats = AscNet.Common.Database.Guild.FindById(hosted.Id)!;
+            AssertEqual(350, GuildModule.RecentContribution(hostAfterStats), "hosted RecentContribution sums remote member ContributeIn7Days (and throttles immediate spam)");
+            Newtonsoft.Json.Linq.JObject hostMembers = GuildRpc(harness, nameof(GuildMemberDetailRequest), new GuildMemberDetailRequest { GuildId = 0 });
+            var remoteRow = (hostMembers["MembersData"] as Newtonsoft.Json.Linq.JArray)?.FirstOrDefault(m => m?["Id"]?.ToObject<uint>() == remoteMemberUid);
+            AssertEqual(220, remoteRow?["ContributeAct"]?.ToObject<int>() ?? -1, "hosted Hall of Honor shows remote member ContributeAct");
+            AssertEqual(45, remoteRow?["Popularity"]?.ToObject<int>() ?? -1, "hosted roster shows remote member Popularity");
+            AssertEqual(1, remoteRow?["OnlineFlag"]?.ToObject<int>() ?? -1, "hosted roster shows remote member online before disconnect");
+
+            // peer_disconnected resets OnlineFlag to 0 on both GuildMemberDetailRequest and BuildP2PSnapshot!
+            P2PBridge.HandleEventLine($$"""{"event":"peer_disconnected","peer_id":"{{remoteMemberPeer}}","uid":{{remoteMemberUid}}}""");
+            Newtonsoft.Json.Linq.JObject hostMembersOffline = GuildRpc(harness, nameof(GuildMemberDetailRequest), new GuildMemberDetailRequest { GuildId = 0 });
+            var remoteOfflineRow = (hostMembersOffline["MembersData"] as Newtonsoft.Json.Linq.JArray)?.FirstOrDefault(m => m?["Id"]?.ToObject<uint>() == remoteMemberUid);
+            AssertEqual(0, remoteOfflineRow?["OnlineFlag"]?.ToObject<int>() ?? -1, "peer_disconnected clears OnlineFlag on GuildMemberDetailRequest");
+            var snapOffline = GuildModule.BuildP2PSnapshot(AscNet.Common.Database.Guild.FindById(hosted.Id)!);
+            AssertEqual(0, snapOffline.Members.First(m => m.Uid == remoteMemberUid).OnlineFlag, "peer_disconnected clears OnlineFlag in BuildP2PSnapshot");
+
+            // Host kicks remote member: records leave news 1014, publishes system chat, does NOT send Type=6 OR Type=12 to leader!
+            DrainNamedPushes(harness);
+            TakeCommands();
+            Newtonsoft.Json.Linq.JObject hostKickRsp = GuildRpc(harness, nameof(GuildKickMemberRequest), new GuildKickMemberRequest { OtherId = remoteMemberUid });
+            AssertEqual(0, hostKickRsp.Value<int>("Code"), "host kicks remote member");
+            List<(string Name, byte[] Body)> kickHostPushes = DrainNamedPushes(harness);
+            List<string> kickHostCmds = TakeCommands();
+            AssertEqual(false, kickHostPushes.Any(p => p.Name == nameof(NotifyGuildEvent) && MessagePack.MessagePackSerializer.Deserialize<NotifyGuildEvent>(p.Body).Type is 6 or 12),
+                "kicking P2P member MUST NOT send Type=6 or Type=12 to host leader");
+            AssertEqual(true, kickHostCmds.Any(c => c.Contains("\"publish_guild_chat\"", StringComparison.Ordinal) && c.Contains("has left the Command Bureau", StringComparison.Ordinal)),
+                "kicking P2P member publishes Bureau leave system chat");
+
+            // Remote member joins again then leaves via guild_member_left: records 1014 without sending Type=12!
+            P2PBridge.HandleEventLine($$"""{"event":"guild_apply","from_peer":"{{remoteMemberPeer}}","from_uid":{{remoteMemberUid}},"guild_key":"{{hostedKey}}","profile":{"name":"BetaJoiner","level":100} }""");
+            DrainNamedPushes(harness);
+            TakeCommands();
+            P2PBridge.HandleEventLine($$"""{"event":"guild_member_left","from_peer":"{{remoteMemberPeer}}","from_uid":{{remoteMemberUid}},"guild_key":"{{hostedKey}}"}""");
+            List<(string Name, byte[] Body)> leavePushes = DrainNamedPushes(harness);
+            AssertEqual(false, leavePushes.Any(p => p.Name == nameof(NotifyGuildEvent) && MessagePack.MessagePackSerializer.Deserialize<NotifyGuildEvent>(p.Body).Type == 12),
+                "P2P member leave MUST NOT fire Type=12 (no duplicate Greetings)");
+            AssertEqual(true, leavePushes.Any(p => p.Name == nameof(NotifyChatMessage) && MessagePack.MessagePackSerializer.Deserialize<NotifyChatMessage>(p.Body).Content?.Contains("BetaJoiner has left the Command Bureau") == true),
+                "P2P member leave broadcasts Bureau leave system message");
+
+            // 3. Dorm P2P: dorm_neighbor_up resets NextP2PSync to 0 and GetChannels includes remote players.
+            var dormType = typeof(AscNet.GameServer.GuildDormRoomWorld);
+            var roomsField = dormType.GetField("Rooms", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            var roomsDict = (System.Collections.IDictionary)roomsField.GetValue(null)!;
+            var roomStateType = dormType.GetNestedType("RoomState", System.Reflection.BindingFlags.NonPublic)!;
+            var roomState = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(roomStateType);
+            roomStateType.GetField("Data")!.SetValue(roomState, new GuildDormRoomData { DormId = (int)hosted.Id, RoomId = 1, ChannelId = 1, ThemeId = 1 });
+            roomStateType.GetField("GuildKey")!.SetValue(roomState, hostedKey);
+            roomStateType.GetField("NextP2PSync")!.SetValue(roomState, Environment.TickCount64 + 60_000L);
+            roomStateType.GetField("RemotePlayers")!.SetValue(roomState, Activator.CreateInstance(roomStateType.GetField("RemotePlayers")!.FieldType)!);
+            roomStateType.GetField("Players")!.SetValue(roomState, Activator.CreateInstance(roomStateType.GetField("Players")!.FieldType)!);
+            var dormRoomKey = ((long)hosted.Id, 1, 1);
+            roomsDict[dormRoomKey] = roomState;
+            try
+            {
+                P2PBridge.HandleEventLine($$"""{"event":"dorm_neighbor_up","guild_key":"{{hostedKey}}","theme_id":1,"channel_id":1}""");
+                AssertEqual(0L, (long)roomStateType.GetField("NextP2PSync")!.GetValue(roomState)!, "dorm_neighbor_up schedules immediate presence resync");
+                P2PBridge.HandleEventLine($$"""{"event":"dorm_sync","from_peer":"{{remoteMemberPeer}}","from_uid":{{remoteMemberUid}},"state":{"guild_key":"{{hostedKey}}","theme_id":1,"channel_id":1,"player_name":"DormBuddy","character_id":1021001,"x":2.0,"y":0.0,"z":2.0,"angle":0.0,"state":1} }""");
+                var channels = GuildDormRoomService.GetChannels(hosted.Id, 1);
+                AssertEqual(1, channels.First(c => c.ChannelId == 1).MemberCount, "GuildDormRoomService.GetChannels includes remote P2P dorm players");
+
+                // ResolveEnterCharacterId falls back to an owned dorm-eligible character when DefaultEnterCharacterId is unowned.
+                var origChars = harness.Session.character.Characters.ToList();
+                try
+                {
+                    int altRole = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.guilddorm.GuildDormRoleTable>()
+                        .First(r => r.Id != GuildDormModule.Config.DefaultEnterCharacterId).Id;
+                    harness.Session.character.Characters.Clear();
+                    harness.Session.character.Characters.Add(new AscNet.Common.MsgPack.CharacterData { Id = (uint)altRole });
+                    AssertEqual(altRole, GuildDormRoomWorld.ResolveEnterCharacterId(harness.Session, 0), "ResolveEnterCharacterId falls back to owned dorm character");
+                }
+                finally
+                {
+                    harness.Session.character.Characters = origChars;
+                }
+            }
+            finally
+            {
+                roomsDict.Remove(dormRoomKey);
+            }
+        }
+        finally
+        {
+            origSessions.TryRemove(sessionKey, out _);
+            GuildModule.SetMembershipCache(uid, null);
+            localPlayer.GuildState = origGuildState;
+            localPlayer.PlayerData.Level = origLevel;
+            P2PBridge.ResetForTests();
+            AscNet.GameServer.PacketFactory.ReqHandlers.Clear();
+            foreach (var kvp in origHandlers)
+                AscNet.GameServer.PacketFactory.ReqHandlers.Add(kvp.Key, kvp.Value);
+            AscNet.Common.Database.Guild.collection = origGuildCollection;
+            AscNet.Common.Database.Player.collection = origPlayerCollection;
+            AscNet.Common.Database.Inventory.collection = origInventoryCollection;
+            AscNet.Common.Database.Character.collection = origCharacterCollection;
+            AscNet.Common.Database.Stage.collection = origStageCollection;
             Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", origP2PEnv);
             client.DropDatabase(testDbName);
         }
